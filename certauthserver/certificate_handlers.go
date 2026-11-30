@@ -143,12 +143,12 @@ func (s *CertAuthServer) pageRequestEmail(c *fiber.Ctx) error {
 			if isEnglish {
 				return s.htmlRender.Render(c, "error_en", fiber.Map{
 					"title":   "Certificate not authorized",
-					"message": "The selected certificate does not meet the ISBE identification requirements and has not been manually approved. If you believe your certificate should be accepted, please contact the ISBE support team.",
+					"message": "The selected certificate does not meet ISBE's identification requirements and does not correspond to an entity that has completed an alternative KYB (Know Your Business) process valid for the network. If you believe your certificate should be accepted, please contact the ISBE support team.",
 				})
 			}
 			return s.htmlRender.Render(c, "error", fiber.Map{
 				"title":   "Certificado no autorizado",
-				"message": "El certificado seleccionado no cumple los requisitos de identificación de ISBE y no dispone de una aprobación manual. Si considera que su certificado debería ser aceptado, póngase en contacto con el equipo de soporte de ISBE.",
+				"message": "El certificado seleccionado no cumple los requisitos de identificación de ISBE y no corresponde a una entidad que haya completado un proceso alternativo de KYB (Know Your Business) válido para la red. Si considera que su certificado debería ser aceptado, póngase en contacto con el equipo de soporte de ISBE.",
 			})
 		}
 		if isEnglish {
@@ -206,7 +206,7 @@ func (s *CertAuthServer) pageRequestEmail(c *fiber.Ctx) error {
 			}
 			return s.htmlRender.Render(c, "error", fiber.Map{"message": err})
 		}
-		slog.Info("Certificate accepted by manual approval, without eIDAS validation", "auth_code", authCode, "organization_identifier", certData.OrganizationID)
+		slog.Info("Certificate accepted on the basis of an alternative KYB (Know Your Business) process, without eIDAS validation", "auth_code", authCode, "organization_identifier", certData.OrganizationID)
 	} else if _, errService, errValidation := VerifyCertificate(certData.CertificateDER, s.euDSSURL); errService == nil && errValidation == nil {
 		certData.EIDASCertificate = true
 	} else {

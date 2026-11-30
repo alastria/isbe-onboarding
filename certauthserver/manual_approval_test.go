@@ -736,9 +736,9 @@ func TestCertificateNotAuthorizedMessage(t *testing.T) {
 		want          []string
 	}{
 		{CertificateBackEndpoint, technical, true, []string{"Certificado no autorizado",
-			"El certificado seleccionado no cumple los requisitos de identificación de ISBE y no dispone de una aprobación manual. Si considera que su certificado debería ser aceptado, póngase en contacto con el equipo de soporte de ISBE."}},
+			"El certificado seleccionado no cumple los requisitos de identificación de ISBE y no corresponde a una entidad que haya completado un proceso alternativo de KYB (Know Your Business) válido para la red. Si considera que su certificado debería ser aceptado, póngase en contacto con el equipo de soporte de ISBE."}},
 		{CertificateBackEndpoint + "/en", technical, true, []string{"Certificate not authorized",
-			"The selected certificate does not meet the ISBE identification requirements and has not been manually approved. If you believe your certificate should be accepted, please contact the ISBE support team."}},
+			"The selected certificate does not meet ISBE's identification requirements and does not correspond to an entity that has completed an alternative KYB (Know Your Business) process valid for the network. If you believe your certificate should be accepted, please contact the ISBE support team."}},
 		{CertificateBackEndpoint, "some other error", false, []string{"some other error"}},
 	}
 	for _, tc := range cases {
