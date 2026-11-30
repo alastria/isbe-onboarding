@@ -15,7 +15,7 @@ import (
 // None of them may be passed to a logging or printing call.
 var secretIdentifiers = regexp.MustCompile(`^(smtpPassword|managementAPIKey|ManagementAPIKey|tmfAdminToken|TMFAdminToken|TSAPassword|ClientSecret|adminPassword|Password)$`)
 
-// TestNoSecretsInLogCalls is a regression test for ISBECORE-478: it parses
+// TestNoSecretsInLogCalls is a regression test: it parses
 // every non-test Go file and fails if a slog/fmt/log call receives a secret field
 // (e.g. slog.Debug("token", "token", s.smtpPassword)). Logging whether a secret
 // is set (s.smtpPassword != "") is allowed.

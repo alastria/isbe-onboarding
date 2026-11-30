@@ -21,7 +21,7 @@ The `PROFILE` environment variable is used to select the profile to use for a de
 
 The SMTP and TSA variables are required for all profiles; there are no built-in credentials and the server refuses to start if any of them is missing or invalid. You should ask your systems administrator for the appropriate values for your environment.
 
-The TSA integration (trust store, verification policy, optional variables, metrics, how to verify stored evidence) is documented in [tsaservice/README.md](tsaservice/README.md). The deployment steps for the TSA hardening are in [docs/ISBECORE-478-deployment.md](docs/ISBECORE-478-deployment.md).
+The TSA integration (trust store, verification policy, optional variables, metrics, how to verify stored evidence) is documented in [tsaservice/README.md](tsaservice/README.md).
 
 ## Configuration Reference
 
