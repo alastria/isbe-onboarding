@@ -19,6 +19,11 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
   introducen, y permiten emitir `user_identifier` y el nombre del representante en los tokens. Un
   valor distinto del que trae el certificado rechaza la aprobación, y cambiarlos invalida los procesos
   y sesiones SSO que usaban los anteriores.
+- Sellos de Alastria cedidos (ISBECORE-568): un sello cualificado de Alastria cuyo CN lleva el
+  identificador de otra organización (`VATFR-…`, `NTRDE-…`, `NL:KVK-…`, opcionalmente seguido de
+  "onboarding ISBE") registra a esa organización y no a Alastria. El formulario del contrato pide su
+  nombre. Activo por defecto en `local` e `isbe-dev`; se configura con `CEDED_SEAL_HOLDER_ORG_ID` y
+  `CEDED_SEAL_POLICY_OIDS` (ver README).
 
 ### Cambiado
 
