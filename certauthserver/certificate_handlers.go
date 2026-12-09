@@ -2,6 +2,8 @@ package certauth
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alastria/isbe-onboarding/contract"
+	"github.com/alastria/isbe-onboarding/database"
 	"github.com/alastria/isbe-onboarding/internal/errl"
 	"github.com/alastria/isbe-onboarding/internal/jpath"
 	"github.com/alastria/isbe-onboarding/internal/models"
@@ -860,9 +863,23 @@ func (s *CertAuthServer) getContract(authCode string, authProcess *models.AuthPr
 	return pdf, nil
 }
 
+// The acceptance of the contract waits for another request of the same onboarding that is
+// running (a double submission) for at most contractAcceptanceWait, and a request holds the lease
+// of the onboarding (see database.ClaimContractAcceptance) for contractAcceptanceLease, much longer
+// than the timeouts of the TSA (at most 2 minutes) and of the Management calls.
+var (
+	contractAcceptanceLease = 5 * time.Minute
+	contractAcceptanceWait  = 30 * time.Second
+	contractAcceptancePoll  = 200 * time.Millisecond
+)
+
 // handleContractAccepted is the last step, after the user has given consent to proceed.
 // We then generate the SSO cookie and redirect to the RP with the auth code.
 // The RP will eventually exchange the auth code for ID and access tokens, which will contain user and certificate data.
+//
+// It is idempotent for the requests of one onboarding (ISBECORE-633): a repeated request, while
+// the first one runs or after it completed, gets the same redirect without storing or notifying
+// anything again, and a retry after a failure resumes from the step that failed.
 func (s *CertAuthServer) handleContractAccepted(c *fiber.Ctx) error {
 	isEnglish := strings.HasSuffix(c.Path(), "/en")
 
@@ -872,6 +889,13 @@ func (s *CertAuthServer) handleContractAccepted(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "Missing authorization code",
 		})
+	}
+
+	// A repetition of the request that completed this authentication process
+	if authProcess, err := s.getAuthProcess(authCode); err == nil {
+		if done := authProcess.Completed(); done != nil && done.Certificate != nil {
+			return s.repeatCompletedContractAcceptance(c, authCode, authProcess, done, isEnglish)
+		}
 	}
 
 	// Retrieve the Authentication Process object from the cache
@@ -934,30 +958,149 @@ func (s *CertAuthServer) handleContractAccepted(c *fiber.Ctx) error {
 
 	slog.Debug("Stored email", "email", storedEmail)
 
-	// Generate the PDF contract in memory
-	contractDocument, err := contract.Generate(&formData, s.profile, s.certAuthURL, isEnglish)
+	// Take the lease of the onboarding of the organization, or wait for the request that holds it
+	orgID := certData.OrganizationID
+	authCodeHash, certHash := sha256Hex(authCode), sha256Hex(certData.CertificateDER)
+	owner := generateRandomString()
+	deadline := time.Now().Add(contractAcceptanceWait)
+	var acc *database.ContractAcceptance
+	for {
+		var owned bool
+		acc, owned, err = s.db.ClaimContractAcceptance(orgID, authCodeHash, certHash, owner, contractAcceptanceLease)
+		if err != nil {
+			slog.Error(err.Error(), "auth_code", authCode)
+			return contractAcceptanceFailed(c)
+		}
+		if owned {
+			break
+		}
+		switch {
+		case acc.Completed() && acc.AuthCodeSHA256 == authCodeHash && acc.CertificateSHA256 == certHash:
+			// Another request of this onboarding completed it: same result, nothing else to do
+			slog.Info("Contract acceptance already completed by another request", "auth_code", authCode, "org_id", orgID)
+			if !authProcess.CompleteCertificateFlow(attempt, certData, storedEmail, acc.Powers) {
+				return errl.Errorf("the certificate changed during the authentication")
+			}
+			return s.finishCertificateFlow(c, authCode, authProcess, certData, storedEmail, acc.Powers, true)
+		case acc.Completed():
+			slog.Warn("Contract accepted for an organization already onboarded", "auth_code", authCode, "org_id", orgID)
+			return s.contractAcceptanceConflict(c, isEnglish, alreadyRegisteredMessage)
+		case acc.Leased(time.Now()):
+			if time.Now().After(deadline) {
+				slog.Warn("Contract acceptance still in progress", "auth_code", authCode, "org_id", orgID)
+				return s.contractAcceptanceConflict(c, isEnglish, inProgressMessage)
+			}
+			time.Sleep(contractAcceptancePoll)
+		case acc.Registered && acc.CertificateSHA256 != certHash:
+			// Stored by another certificate and not completed: it is not a retry of this one
+			slog.Warn("Contract acceptance left incomplete by another certificate", "auth_code", authCode, "org_id", orgID)
+			return s.contractAcceptanceConflict(c, isEnglish, incompleteByOtherMessage)
+		default:
+			// The lease was released after the claim: claim it again
+			if time.Now().After(deadline) {
+				return s.contractAcceptanceConflict(c, isEnglish, inProgressMessage)
+			}
+		}
+	}
+
+	// This request holds the lease: run the steps not done yet. A failure releases the lease, so
+	// that a retry resumes at once.
+	completed := false
+	defer func() {
+		if !completed {
+			if err := s.db.ReleaseContractAcceptance(orgID, owner); err != nil {
+				slog.Error(err.Error(), "auth_code", authCode)
+			}
+		}
+	}()
+
+	var contractDocument []byte
+	if !acc.Registered {
+		// A registration not stored by this onboarding is a real conflict (the test organization
+		// can be registered again)
+		if orgID != database.TestOrganizationIdentifier {
+			exists, err := s.db.RegistrationExists(orgID)
+			if err != nil {
+				slog.Error(err.Error(), "auth_code", authCode)
+				return contractAcceptanceFailed(c)
+			}
+			if exists {
+				slog.Warn("Contract accepted for an organization already registered", "auth_code", authCode, "org_id", orgID)
+				return s.contractAcceptanceConflict(c, isEnglish, alreadyRegisteredMessage)
+			}
+		}
+
+		// Generate the PDF contract in memory
+		generate := contract.Generate
+		if s.generateContract != nil {
+			generate = s.generateContract
+		}
+		contractDocument, err = generate(&formData, s.profile, s.certAuthURL, isEnglish)
+		if err != nil {
+			err = errl.Errorf("generating contract: %w", err)
+			slog.Error(err.Error(), "auth_code", authCode)
+			return contractAcceptanceFailed(c)
+		}
+
+		// Store the company data in the registrations table
+		// The contract is timestamped (and the token verified) before anything is stored.
+		// The TSA log lines carry the auth code as correlation ID.
+		regCtx := tsaservice.WithCorrelationID(c.UserContext(), authCode)
+		if err := s.db.CreateRegistrationForAcceptance(regCtx, s.tsaService, owner, certData, storedEmail, &formData, contractDocument); err != nil {
+			err = errl.Errorf("creating registration: %w", err)
+			slog.Error(err.Error(), "auth_code", authCode)
+			if errors.Is(err, database.ErrAlreadyRegistered) {
+				return s.contractAcceptanceConflict(c, isEnglish, alreadyRegisteredMessage)
+			}
+			// Do not expose internal details (TSA endpoint, verification errors) to the browser.
+			return contractAcceptanceFailed(c)
+		}
+	} else {
+		// A retry: the next steps use the contract and the form that were stored and timestamped
+		_, storedForm, contractPath, err := s.db.GetRegistration(orgID)
+		if err == nil && storedForm == nil {
+			err = errl.Errorf("registration of %s not found", orgID)
+		}
+		if err == nil {
+			contractDocument, err = s.db.GetRegistrationContract(contractPath)
+		}
+		if err != nil {
+			slog.Error(errl.Errorf("resuming the contract acceptance: %w", err).Error(), "auth_code", authCode)
+			return contractAcceptanceFailed(c)
+		}
+		formData = *storedForm
+		slog.Info("Resuming the contract acceptance", "auth_code", authCode, "org_id", orgID, "tmf_done", acc.TMFDone)
+	}
+
+	if !acc.TMFDone {
+		s.createTMFOrganization(authCode, certData, &formData, orgID, owner)
+	}
+
+	// Notify the contract management system that the registration is complete
+	powers, err := s.notifyManagement(&formData, contractDocument)
 	if err != nil {
-		err = errl.Errorf("generating contract: %w", err)
+		err = errl.Errorf("notifying management: %w", err)
 		slog.Error(err.Error(), "auth_code", authCode)
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		return contractAcceptanceFailed(c)
+	}
+	slog.Info("Management notified successfully", "powers", powers)
+
+	// Management was notified: the onboarding completed, whatever happens next
+	completed = true
+	if err := s.db.CompleteContractAcceptance(orgID, owner, powers); err != nil {
+		// A retry would notify Management again (it replaces the organization)
+		slog.Error(errl.Errorf("recording the completed contract acceptance: %w", err).Error(), "auth_code", authCode)
 	}
 
-	// Store the company data in the registrations table
-	// The contract is timestamped (and the token verified) before anything is stored.
-	// The TSA log lines carry the auth code as correlation ID.
-	regCtx := tsaservice.WithCorrelationID(c.UserContext(), authCode)
-	if err := s.db.CreateRegistration(regCtx, s.tsaService, certData, storedEmail, &formData, contractDocument); err != nil {
-		err = errl.Errorf("creating registration: %w", err)
-		slog.Error(err.Error(), "auth_code", authCode)
-		// Do not expose internal details (TSA endpoint, verification errors) to the browser.
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": "the registration could not be completed, please try again later",
-		})
+	if !authProcess.CompleteCertificateFlow(attempt, certData, storedEmail, powers) {
+		return errl.Errorf("the certificate changed during the authentication")
 	}
+	return s.finishCertificateFlow(c, authCode, authProcess, certData, storedEmail, powers, true)
+}
 
-	// Register in the TMF server the new Organization
+// createTMFOrganization registers the new organization in the TMF server and records it. A
+// failure is only logged, as before: it does not stop the onboarding.
+func (s *CertAuthServer) createTMFOrganization(authCode string, certData *models.CertificateData, formData *models.ContractForm, orgID, owner string) {
 	request := tmfservice.RegistrationRequest{
 		FirstName:     formData.RepresentativeName,
 		LastName:      "",
@@ -981,30 +1124,83 @@ func (s *CertAuthServer) handleContractAccepted(c *fiber.Ctx) error {
 		}
 	}
 
-	_, err = s.tmfService.TMFCreateOrganization(s.tmfAdminToken, createOrg)
-	if err != nil {
+	if _, err := s.tmfService.TMFCreateOrganization(s.tmfAdminToken, createOrg); err != nil {
 		err = errl.Errorf("creating TMF organization: %w", err)
 		slog.Error(err.Error(), "auth_code", authCode)
+		return
 	}
+	if err := s.db.MarkContractAcceptanceTMF(orgID, owner); err != nil {
+		slog.Error(errl.Errorf("recording the TMF organization: %w", err).Error(), "auth_code", authCode)
+	}
+}
 
-	// Notify the contract management system that the registration is complete
-	powers, err := s.notifyManagement(&formData, contractDocument)
+// repeatCompletedContractAcceptance answers a repetition of the request that completed the
+// certificate flow of the authentication process: if it was this acceptance of the contract, with
+// the same redirect, and nothing else is stored or notified.
+func (s *CertAuthServer) repeatCompletedContractAcceptance(c *fiber.Ctx, authCode string, authProcess *models.AuthProcess, done *models.CompletedAuthentication, isEnglish bool) error {
+	if authProcess.UILocales == "en" {
+		isEnglish = true
+	}
+	certData := done.Certificate
+	acc, err := s.db.GetContractAcceptance(certData.OrganizationID)
 	if err != nil {
-		err = errl.Errorf("notifying management: %w", err)
+		slog.Error(err.Error(), "auth_code", authCode)
+		return contractAcceptanceFailed(c)
+	}
+	if acc == nil || !acc.Completed() || acc.AuthCodeSHA256 != sha256Hex(authCode) || acc.CertificateSHA256 != sha256Hex(certData.CertificateDER) ||
+		(certData.ManuallyApproved && !s.stillManuallyApproved(certData)) {
+		// Not completed by the acceptance of the contract (or no longer approved): as before
+		err := errl.Errorf("getAuthProcess: the certificate has not been accepted for auth_code: %s", authCode)
+		slog.Error(err.Error())
+		if isEnglish {
+			return s.htmlRender.Render(c, "error_en", fiber.Map{"message": err})
+		}
+		return s.htmlRender.Render(c, "error", fiber.Map{"message": err})
+	}
+	if c.FormValue("representative_email") != done.Email {
+		err := errl.Errorf("email mismatch in authorization request")
 		slog.Error(err.Error(), "auth_code", authCode)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": err.Error(),
 		})
 	}
-	slog.Info("Management notified successfully", "powers", powers)
+	// The redirect is repeated, but no new SSO session is created: the auth code alone must not
+	// give one once the flow completed
+	slog.Info("Contract acceptance repeated after completion", "auth_code", authCode, "org_id", certData.OrganizationID)
+	return s.finishCertificateFlow(c, authCode, authProcess, certData, done.Email, done.Powers, false)
+}
 
+// finishCertificateFlow creates the SSO session, if withSSO, and redirects to the RP with the auth code.
+func (s *CertAuthServer) finishCertificateFlow(c *fiber.Ctx, authCode string, authProcess *models.AuthProcess, certData *models.CertificateData, email, powers string, withSSO bool) error {
+	if withSSO {
+		if err := s.setSSOSession(c, certData, email, powers); err != nil {
+			slog.Error("failed to generate sso cookie", "error", err)
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+				"error": "Internal server error",
+			})
+		}
+	}
+
+	// Redirect (302) to RP with auth code
+	slog.Info("User consent processed successfully", "email", email, "auth_code", authCode)
+	// href="{{ .authCodeObj.RedirectURI }}?code={{ .authCode }}&state={{ .authCodeObj.State }}"
+	redirectURL := fmt.Sprintf("%s?code=%s", authProcess.RedirectURI, authCode)
+	if authProcess.State != "" {
+		redirectURL += fmt.Sprintf("&state=%s", authProcess.State)
+	}
+
+	return c.Redirect(redirectURL, fiber.StatusFound)
+}
+
+// setSSOSession creates the SSO session and sets its cookie.
+func (s *CertAuthServer) setSSOSession(c *fiber.Ctx, certData *models.CertificateData, email, powers string) error {
 	// Generate a random unique identifier for the SSO session
 	ssoSessionID := generateRandomString()
 
 	// Create the SSO session data to be held in the server-side cache
 	ssoSession := &models.SSOSession{
 		SessionID:       ssoSessionID,
-		Email:           storedEmail,
+		Email:           email,
 		CertificateData: certData,
 		Powers:          powers,
 	}
@@ -1013,32 +1209,56 @@ func (s *CertAuthServer) handleContractAccepted(c *fiber.Ctx) error {
 	s.ssoCache.Set(ssoSessionID, ssoSession, 24*time.Hour)
 
 	// Generate SSO cookie
-	ssoCookie, err := s.generateSSOCookie(ssoSessionID, ssoSession.CertificateData, storedEmail)
+	ssoCookie, err := s.generateSSOCookie(ssoSessionID, ssoSession.CertificateData, email)
 	if err != nil {
-		slog.Error("failed to generate sso cookie", "error", err)
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": "Internal server error",
-		})
+		return err
 	}
 
 	// Set SSO cookie
 	c.Cookie(ssoCookie)
-
-	if !authProcess.CompleteCertificateFlow(attempt, certData, storedEmail, powers) {
-		return errl.Errorf("the certificate changed during the authentication")
-	}
-
-	// Redirect (302) to RP with auth code
-	slog.Info("User consent processed successfully", "email", storedEmail, "auth_code", authCode)
-	// href="{{ .authCodeObj.RedirectURI }}?code={{ .authCode }}&state={{ .authCodeObj.State }}"
-	redirectURL := fmt.Sprintf("%s?code=%s", authProcess.RedirectURI, authCode)
-	if authProcess.State != "" {
-		redirectURL += fmt.Sprintf("&state=%s", authProcess.State)
-	}
-
-	return c.Redirect(redirectURL, fiber.StatusFound)
-
+	return nil
 }
+
+// The messages of the contract acceptance that cannot go on, in Spanish and English.
+var (
+	alreadyRegisteredMessage = [2]string{
+		"La organización ya está registrada en ISBE. Inicie sesión de nuevo para acceder.",
+		"The organization is already registered in ISBE. Please log in again to access it.",
+	}
+	inProgressMessage = [2]string{
+		"La aceptación del contrato se está procesando. Espere unos segundos y vuelva a intentarlo.",
+		"The acceptance of the contract is being processed. Please wait a few seconds and try again.",
+	}
+	incompleteByOtherMessage = [2]string{
+		"Hay un registro pendiente de esta organización iniciado con otro certificado. Contacte con el soporte de ISBE.",
+		"There is a pending registration of this organization started with another certificate. Please contact ISBE support.",
+	}
+)
+
+// contractAcceptanceConflict answers with HTTP 409 and an error page.
+func (s *CertAuthServer) contractAcceptanceConflict(c *fiber.Ctx, isEnglish bool, message [2]string) error {
+	c.Status(fiber.StatusConflict)
+	if isEnglish {
+		return s.htmlRender.Render(c, "error_en", fiber.Map{"message": message[1]})
+	}
+	return s.htmlRender.Render(c, "error", fiber.Map{"message": message[0]})
+}
+
+// contractAcceptanceFailed answers an internal failure, without its details. The request can be retried.
+func contractAcceptanceFailed(c *fiber.Ctx) error {
+	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+		"error": "the registration could not be completed, please try again later",
+	})
+}
+
+// sha256Hex returns the hexadecimal SHA-256 of s. The auth code is stored only as its hash.
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// managementTimeout bounds each call to Management, well below contractAcceptanceLease.
+const managementTimeout = 60 * time.Second
 
 func (s *CertAuthServer) notifyManagement(contractForm *models.ContractForm, fileToSend []byte) (string, error) {
 
@@ -1131,7 +1351,7 @@ func (s *CertAuthServer) notifyManagement(contractForm *models.ContractForm, fil
 	// Never log MANAGEMENT_API_KEY.
 	slog.Debug("Management API key configured", "api_key_set", s.managementAPIKey != "")
 
-	deleteClient := &http.Client{}
+	deleteClient := &http.Client{Timeout: managementTimeout}
 	deleteResp, err := deleteClient.Do(deleteReq)
 	if err != nil {
 		return "", fmt.Errorf("failed to send delete request: %w", err)
@@ -1151,7 +1371,7 @@ func (s *CertAuthServer) notifyManagement(contractForm *models.ContractForm, fil
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	req.Header.Set("X-Api-Key", s.managementAPIKey)
 
-	client := &http.Client{}
+	client := &http.Client{Timeout: managementTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("failed to send request: %w", err)

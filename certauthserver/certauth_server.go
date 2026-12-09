@@ -114,6 +114,10 @@ type CertAuthServer struct {
 
 	// The admin token used to authenticate the superadmin in the TMF server
 	tmfAdminToken string
+
+	// generateContract renders the contract PDF; nil means contract.Generate (tests replace it,
+	// as contract.Generate needs the weasyprint binary)
+	generateContract func(form *models.ContractForm, profile types.Profile, certURL string, isEnglish bool) ([]byte, error)
 }
 
 const templateDebug = true
