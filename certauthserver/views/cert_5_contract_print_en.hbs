@@ -359,11 +359,10 @@
             document.forms["contract_form"].submit();
         });
 
-        // Coming back to this page from the browser cache, the button can be used again
-        window.addEventListener('pageshow', function (e) {
-            if (e.persisted) {
-                $('#generate-button').removeClass('loading disabled').prop('disabled', false);
-            }
+        // Whenever the page is shown again (back button, reload), the button can be used again:
+        // Firefox also restores its disabled state outside the browser cache
+        window.addEventListener('pageshow', function () {
+            $('#generate-button').removeClass('loading disabled').prop('disabled', false);
         });
 
         $('#back-button').on('click', function (e) {

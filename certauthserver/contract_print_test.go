@@ -13,8 +13,8 @@ import (
 
 // The page of the contract acceptance sends its form once (ISBECORE-633): the "Accept and sign"
 // button is disabled before the form is submitted, so a double click does not send it twice, and
-// it is enabled again when the page is restored from the browser cache. The form data is not
-// written to the browser console.
+// it is enabled again whenever the page is shown again (also outside the browser cache: Firefox
+// restores the disabled state on a reload). The form data is not written to the browser console.
 func TestContractPrintSendsTheFormOnce(t *testing.T) {
 	htmlRender, err := html.NewRendererFiber(false, viewsfs, templateDirectory, templateExtension)
 	if err != nil {
@@ -49,7 +49,7 @@ func TestContractPrintSendsTheFormOnce(t *testing.T) {
 			}
 
 			restore := between(t, page, "window.addEventListener('pageshow'", "});")
-			if !strings.Contains(restore, "e.persisted") || !strings.Contains(restore, ".prop('disabled', false)") {
+			if strings.Contains(restore, "persisted") || !strings.Contains(restore, ".prop('disabled', false)") {
 				t.Errorf("the button is not enabled again when the page is restored:\n%s", restore)
 			}
 
