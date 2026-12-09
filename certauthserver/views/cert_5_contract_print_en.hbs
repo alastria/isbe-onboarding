@@ -351,19 +351,25 @@
 </div>
 <script>
     $(document).ready(function () {
+        // The contract is accepted once: a double click (or Enter and a click) must not send the
+        // form twice. The server is idempotent anyway (ISBECORE-633).
+        var submitting = false;
         $('#generate-button').on('click', function (e) {
             e.preventDefault();
-            debugger;
-
-            var contract_form = document.forms["contract_form"];
-            var part = contract_form.elements["participant_name"];
-
-            const data = new FormData(contract_form);
-            for (const pair of data.entries()) {
-                console.log(pair[0], pair[1]);
+            if (submitting) {
+                return;
             }
+            submitting = true;
+            $(this).addClass('loading disabled').prop('disabled', true);
+            document.forms["contract_form"].submit();
+        });
 
-            contract_form.submit();
+        // Coming back to this page from the browser cache, the button can be used again
+        window.addEventListener('pageshow', function (e) {
+            if (e.persisted) {
+                submitting = false;
+                $('#generate-button').removeClass('loading disabled').prop('disabled', false);
+            }
         });
 
         $('#back-button').on('click', function (e) {
