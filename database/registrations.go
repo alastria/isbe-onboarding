@@ -90,10 +90,16 @@ func (d *Database) CreateRegistration(ctx context.Context, tsaService *tsaservic
 		`
 	}
 
+	// A certificate without the organization name (a ceded seal) takes it from the form
+	organization := certificateData.Subject.Organization
+	if organization == "" && formData != nil {
+		organization = formData.OrganizationName
+	}
+
 	// Create a new registration
 	_, err = d.db.Exec(query,
 		certificateData.OrganizationID,
-		certificateData.Subject.Organization,
+		organization,
 		email,
 		certificateData.Subject.Country,
 		formDataJSON,

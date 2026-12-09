@@ -46,6 +46,8 @@ The following environment variables can be used to override configuration values
 | `TSA_TIMEOUT` | Timeout of TSA requests | `30s` |
 | `TSA_REVOCATION_CHECK` | `none` or `crl` | `none` |
 | `MANAGEMENT_URL` | Management Service URL | Profile dependent |
+| `CEDED_SEAL_HOLDER_ORG_ID` | `organizationIdentifier` of the holder of ceded seals; `off` disables them | `VATES-G87936159` in `local` and `isbe-dev`, off in `isbe-pre` and `isbe-pro` |
+| `CEDED_SEAL_POLICY_OIDS` | Comma-separated certificate policy OIDs a ceded seal must have | None (any policy) |
 | `CERTAUTH_LOGS_NOCOLOR` | Set to "true" to disable log coloring | `false` |
 
 ## Manually approved certificates
@@ -127,6 +129,30 @@ a certificate that passes the eIDAS validation (with its own `organizationIdenti
 authenticate through eIDAS, as any other qualified certificate; its revocation is then up to its
 issuer. Tokens already issued stay valid until they expire, and the registration of the organization
 is not removed.
+
+## Ceded seals
+
+A company without an eIDAS certificate of its own (typically a foreign one) can register with a
+qualified electronic seal that Alastria obtains **in its own name** and cedes to the company. The
+seal carries Alastria's `organizationIdentifier`; the company is named only in the `CN`, with its
+identifier in the ETSI EN 319 412-1 format, optionally followed by `onboarding ISBE` (at most 128
+characters):
+
+```
+VATFR-12345678901 onboarding ISBE
+NTRNL-12345678
+NL:KVK-12345678
+```
+
+CertSec takes any certificate of the holder (`CEDED_SEAL_HOLDER_ORG_ID`) without `givenName` and
+`surname` as a seal of the holder. It then registers the organization of the `CN` instead of the
+holder: its identifier becomes the `organizationIdentifier` and its country code the country. A seal
+of the holder whose `CN` does not name another organization is rejected, so it never acts as the
+holder. Certificates of the holder that identify a person (its representatives) are not affected.
+`LEI` identifiers are not accepted, because their country code (`XG`) is not a country. The seal is
+still validated as eIDAS by CertAuth. The user enters the names of the organization and of its
+representative in the contract form. `CEDED_SEAL_POLICY_OIDS` can restrict ceded seals to the
+certificate policies of the QTSP.
 
 ## Observability
 

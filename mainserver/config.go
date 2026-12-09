@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	certauth "github.com/alastria/isbe-onboarding/certauthserver"
+	"github.com/alastria/isbe-onboarding/internal/cededseal"
 	"github.com/alastria/isbe-onboarding/internal/email"
 	"github.com/alastria/isbe-onboarding/internal/errl"
 	"github.com/alastria/isbe-onboarding/internal/models"
@@ -23,6 +24,10 @@ const (
 	localTsaURL          = "https://timestamp-service.pre-api.digitelts.com/tsa"
 	defaultEUDSSURL      = "https://ec.europa.eu/digital-building-blocks/DSS/webapp-demo/services/rest/certificate-validation/validateCertificate"
 	defaultManagementURL = "https://poc-middleware-management.dev.cloud-w.envs.redisbe.com/api/managements"
+
+	// alastriaOrganizationIdentifier is the holder of the seals ceded to other organizations
+	// (ISBECORE-568). Ceded seals are only enabled by default in the LOCAL and DEV profiles.
+	alastriaOrganizationIdentifier = "VATES-G87936159"
 )
 
 // --- Secret Configuration Structures ---
@@ -55,6 +60,9 @@ type Config struct {
 	TMFServerURL   string
 	CertAuthConfig *certauth.ConfigCertAuth
 	PredefinedRPs  []PredefinedRP
+
+	// The seals of a holder organization ceded to other organizations (CertSec)
+	CededSeal *cededseal.Config
 }
 
 type PredefinedRP struct {
@@ -346,6 +354,14 @@ func LoadConfig() (*Config, string, error) {
 	}
 	cfg.Profile = profile
 
+	// Ceded seals: enabled by default with Alastria as the holder only in LOCAL and DEV.
+	// CEDED_SEAL_HOLDER_ORG_ID sets the holder ("off" disables them) and CEDED_SEAL_POLICY_OIDS,
+	// a comma-separated list, restricts them to certificates with one of those policies.
+	cfg.CededSeal = cededSealConfig(profile, os.Getenv)
+	if cfg.CededSeal.Enabled() {
+		slog.Info("Ceded seals enabled", "holder", cfg.CededSeal.HolderOrganizationIdentifier, "policies", cfg.CededSeal.PolicyOIDs)
+	}
+
 	// Say in what environment we are running
 	slog.Info("Running in " + string(cfg.Profile) + " mode")
 
@@ -452,6 +468,27 @@ func configureTSA(tsaCfg *tsaservice.TSAConfig, profile types.Profile, getenv fu
 		return errl.Errorf("TSA user and password required (TSA_USER/TSA_PASSWORD, TSA_USER_FILE/TSA_PASSWORD_FILE or secrets/config.yaml)")
 	}
 	return nil
+}
+
+// cededSealConfig returns the configuration of the ceded seals for the profile
+func cededSealConfig(profile types.Profile, getenv func(string) string) *cededseal.Config {
+	holder := ""
+	if profile == types.PROFILE_LOCAL || profile == types.PROFILE_ISBE_DEV {
+		holder = alastriaOrganizationIdentifier
+	}
+	if v := strings.TrimSpace(getenv("CEDED_SEAL_HOLDER_ORG_ID")); v != "" {
+		holder = v
+	}
+	if strings.EqualFold(holder, "off") {
+		holder = ""
+	}
+	var policies []string
+	for _, p := range strings.Split(getenv("CEDED_SEAL_POLICY_OIDS"), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			policies = append(policies, p)
+		}
+	}
+	return &cededseal.Config{HolderOrganizationIdentifier: holder, PolicyOIDs: policies}
 }
 
 // GetStringEnvOrDefault gets an environment variable or returns a default value

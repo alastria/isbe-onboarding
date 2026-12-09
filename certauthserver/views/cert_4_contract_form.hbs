@@ -121,7 +121,9 @@
             <input type="hidden" name="today_month" value="{{ .TodayMonth }}">
             <input type="hidden" name="today_year" value="{{ .TodayYear }}">
 
+            {{ if not $.organizationNameEditable }}
             <input type="hidden" name="organization_name" value="{{ .OrganizationName }}">
+            {{ end }}
             <input type="hidden" name="organization_country" value="{{ .OrganizationCountry }}">
             <input type="hidden" name="organization_nif" value="{{ .OrganizationNif }}">
             {{ if not $.representativeNameEditable }}
@@ -141,7 +143,12 @@
 
             <!-- IDENTIFICACION PARTICIPANTE -->
             <p>Y de otra parte,
+                {{ if $.organizationNameEditable }}
+                <input type="text" name="organization_name" placeholder="Denominación social del Participante"
+                    class="contract-input" style="width: 300px;" required value="{{ .OrganizationName }}">,
+                {{ else }}
                 <span class="contract-readonly">{{ .OrganizationName }}</span>,
+                {{ end }}
                 persona jurídica constituida conforme a las leyes de <span
                     class="contract-readonly">{{ $countryName }}</span>,
                 con domicilio social en

@@ -25,6 +25,7 @@ import (
 
 	"github.com/alastria/isbe-onboarding/database"
 	"github.com/alastria/isbe-onboarding/internal/cache"
+	"github.com/alastria/isbe-onboarding/internal/cededseal"
 	"github.com/alastria/isbe-onboarding/internal/errl"
 	"github.com/alastria/isbe-onboarding/internal/html"
 	"github.com/alastria/isbe-onboarding/internal/models"
@@ -54,6 +55,9 @@ type Config struct {
 	// The URL of the CertAuth server, used to redirect the user back to the CertAuth server
 	CertAuthURL             string
 	CertificateBackEndpoint string
+
+	// The seals of a holder organization ceded to other organizations; nil disables them
+	CededSeal *cededseal.Config
 }
 
 // CertSecServer represents the CertSec certificate authentication server
@@ -88,6 +92,9 @@ type CertSecServer struct {
 
 	// The TMF client
 	tmfClient *tmfservice.TMFService
+
+	// The seals of a holder organization ceded to other organizations; nil disables them
+	cededSeal *cededseal.Config
 }
 
 //go:embed views/*
@@ -143,6 +150,7 @@ func New(
 		CertSecPort:             cfg.CertSecPort,
 		htmlRender:              htmlrender,
 		tmfClient:               tmfClient,
+		cededSeal:               cfg.CededSeal,
 	}
 
 	s.app.Get("/health", func(c *fiber.Ctx) error {
@@ -578,6 +586,25 @@ func (s *CertSecServer) handleCertificateAuth(c *fiber.Ctx) error {
 		subject.OrganizationIdentifier = approved.OrganizationIdentifier
 	}
 
+	// A seal of the holder organization (Alastria) ceded to another organization identifies the
+	// beneficiary in its commonName. The certificate is still validated as eIDAS by CertAuth: only
+	// the organization it acts for changes. A seal of the holder that does not name a valid
+	// beneficiary is rejected, so that it never acts as the holder itself.
+	cededSeal := false
+	if !manuallyApproved && s.cededSeal.IsHolderSeal(subject) {
+		beneficiary, err := s.cededSeal.Beneficiary(cert, subject)
+		if err != nil {
+			return sendBackError(errl.Errorf("ceded seal %s: %w: %w", fingerprint, err, models.ErrCertificateNotAuthorized))
+		}
+		slog.Info("Certificate is a ceded seal", "auth_code", authCode, "certificate_sha256", fingerprint,
+			"holder", subject.OrganizationIdentifier, "organization_identifier", beneficiary.OrganizationIdentifier)
+		subject.OrganizationIdentifier = beneficiary.OrganizationIdentifier
+		subject.Country = beneficiary.Country
+		// The organization name of the seal is the holder's, not the beneficiary's
+		subject.Organization = ""
+		cededSeal = true
+	}
+
 	// For testing we accept personal certificates, but we do not accept that both
 	// the organizationIdentifier and the serialNumber are empty.
 	if subject.OrganizationIdentifier == "" && subject.SerialNumber == "" {
@@ -631,6 +658,7 @@ func (s *CertSecServer) handleCertificateAuth(c *fiber.Ctx) error {
 	}
 
 	certData.ManuallyApproved = manuallyApproved
+	certData.CededSeal = cededSeal
 
 	// Set the certificate data in the auth request for later retrieval
 	if !authProcess.SetCertificate(attempt, certData) {

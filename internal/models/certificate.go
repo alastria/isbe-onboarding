@@ -16,6 +16,7 @@ var ErrCertificateNotAuthorized = errors.New("certificate not authorized")
 type CertificateData struct {
 	EIDASCertificate bool               `json:"eidas_certificate"`
 	ManuallyApproved bool               `json:"manually_approved,omitempty"` // Accepted through approved_certificates, never implies EIDASCertificate
+	CededSeal        bool               `json:"ceded_seal,omitempty"`        // A seal of the holder ceded to the organization of OrganizationID, named in the CN
 	OrganizationID   string             `json:"organization_identifier"`
 	Subject          *x509util.ELSIName `json:"subject"` // Already processed from Certificate for convenience
 	Issuer           *x509util.ELSIName `json:"issuer"`  // Already processed from Certificate for convenience

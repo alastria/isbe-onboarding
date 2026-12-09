@@ -643,6 +643,16 @@ func (s *CertAuthServer) verifyEmailCodeAndPresentContractForm(c *fiber.Ctx) err
 		formData.RepresentativeName = ""
 	}
 
+	// A ceded seal names neither the beneficiary organization nor a person: its common name is the
+	// identifier of the beneficiary. The user enters the name of the organization and of its
+	// representative; the identifier and the country come from the seal.
+	organizationNameEditable := false
+	if certData.CededSeal {
+		organizationNameEditable = true
+		formData.OrganizationName = ""
+		formData.RepresentativeName = ""
+	}
+
 	// Render the certificate consent template
 	templateName := "contract_form"
 	postAction := presentContractForAcceptanceEndpoint
@@ -660,6 +670,7 @@ func (s *CertAuthServer) verifyEmailCodeAndPresentContractForm(c *fiber.Ctx) err
 		"countryName": s.countryName(formData.OrganizationCountry),
 
 		"representativeNameEditable": representativeNameEditable,
+		"organizationNameEditable":   organizationNameEditable,
 	})
 }
 
@@ -765,6 +776,9 @@ func (s *CertAuthServer) pagePresentContractForAcceptance(c *fiber.Ctx) error {
 
 	// The organization identifier always comes from the certificate, never from the form
 	formData.OrganizationNif = certData.OrganizationID
+	if err := checkCededSealForm(certData, &formData); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
 
 	// Render the contract acceptance template
 	templateName := "contract_print"
@@ -781,6 +795,21 @@ func (s *CertAuthServer) pagePresentContractForAcceptance(c *fiber.Ctx) error {
 		"countryName": s.countryName(formData.OrganizationCountry),
 	})
 
+}
+
+// checkCededSealForm completes the form of a ceded seal: the country always comes from the
+// identifier of the beneficiary in the seal, never from the form, and the name of the organization,
+// which the seal does not have, must be entered.
+func checkCededSealForm(certData *models.CertificateData, formData *models.ContractForm) error {
+	if !certData.CededSeal {
+		return nil
+	}
+	formData.OrganizationCountry = certData.Subject.Country
+	formData.OrganizationName = strings.TrimSpace(formData.OrganizationName)
+	if formData.OrganizationName == "" {
+		return errl.Errorf("Missing organization name")
+	}
+	return nil
 }
 
 // countryName returns the real country name (EU/EEA only) fromn the two-letter country code
@@ -900,6 +929,9 @@ func (s *CertAuthServer) handleContractAccepted(c *fiber.Ctx) error {
 	// Normalise it: values with an ETSI semantic prefix (VATES-, NTRNL-, ...) are kept as they come
 	// in the certificate, and bare national IDs get the prefix 'VATXX-'.
 	formData.OrganizationNif = orgid.NormalizeOrganizationIdentifier(certData.OrganizationID, certData.Subject.Country)
+	if err := checkCededSealForm(certData, &formData); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
 
 	// Check that we have the name and email of the representative
 	formData.RepresentativeName = strings.TrimSpace(formData.RepresentativeName)
