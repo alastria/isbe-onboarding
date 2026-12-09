@@ -2,8 +2,10 @@ package database
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -13,14 +15,67 @@ import (
 	"github.com/alastria/isbe-onboarding/internal/errl"
 	"github.com/alastria/isbe-onboarding/internal/models"
 	"github.com/alastria/isbe-onboarding/tsaservice"
+	"github.com/mattn/go-sqlite3"
 )
+
+// ErrAlreadyRegistered is returned when the organization already has a registration.
+var ErrAlreadyRegistered = errors.New("the organization is already registered")
 
 // CreateRegistration timestamps the evidence of a new registration and stores it.
 //
 // The registration is only written after the TSA token has passed full
 // verification (tsaservice.TSAService.Timestamp never returns an unverified
 // token). If timestamping fails, nothing is written: no file and no row.
+// If the organization is already registered, it returns ErrAlreadyRegistered.
 func (d *Database) CreateRegistration(ctx context.Context, tsaService *tsaservice.TSAService, certificateData *models.CertificateData, email string, formData *models.ContractForm, contractDocument []byte) error {
+	return d.createRegistration(ctx, tsaService, certificateData, email, formData, contractDocument, nil)
+}
+
+// CreateRegistrationForAcceptance is CreateRegistration for the acceptance of the contract held by
+// owner (see ClaimContractAcceptance): the registration and the step are stored in one
+// transaction, and nothing is stored if owner no longer holds the lease (ErrLeaseLost).
+func (d *Database) CreateRegistrationForAcceptance(ctx context.Context, tsaService *tsaservice.TSAService, owner string, certificateData *models.CertificateData, email string, formData *models.ContractForm, contractDocument []byte) error {
+	return d.createRegistration(ctx, tsaService, certificateData, email, formData, contractDocument, func(tx *sql.Tx) error {
+		return updateLeasedAcceptance(tx, certificateData.OrganizationID, owner, `registered = 1`)
+	})
+}
+
+// RegistrationExists reports whether the organization has a registration.
+func (d *Database) RegistrationExists(organizationIdentifier string) (bool, error) {
+	var n int
+	if err := d.db.QueryRow(`SELECT count(*) FROM registrations WHERE organization_identifier = ?`, organizationIdentifier).Scan(&n); err != nil {
+		return false, errl.Errorf("checking the registration of %s: %w", organizationIdentifier, err)
+	}
+	return n > 0, nil
+}
+
+// writeContractFile saves the contract in a new file in the data/contracts directory, named after
+// the date and the organization, and returns its path. The name has a random suffix and an
+// existing file is never overwritten: two registrations in the same second must not share it.
+func writeContractFile(organizationIdentifier string, contractDocument []byte) (string, error) {
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return "", errl.Errorf("writing contract file: %w", err)
+	}
+	contractFilePath := fmt.Sprintf("data/contracts/%s_%s_%x.pdf", time.Now().Format("20060102150405"), organizationIdentifier, suffix)
+	f, err := os.OpenFile(contractFilePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return "", errl.Errorf("writing contract file: %w", err)
+	}
+	if _, err := f.Write(contractDocument); err != nil {
+		f.Close()
+		os.Remove(contractFilePath)
+		return "", errl.Errorf("writing contract file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(contractFilePath)
+		return "", errl.Errorf("writing contract file: %w", err)
+	}
+	return contractFilePath, nil
+}
+
+// createRegistration stores the registration; inTx, if not nil, runs in the same transaction.
+func (d *Database) createRegistration(ctx context.Context, tsaService *tsaservice.TSAService, certificateData *models.CertificateData, email string, formData *models.ContractForm, contractDocument []byte, inTx func(tx *sql.Tx) error) error {
 
 	// Convert form data into JSON, which will be stored in the database
 	formDataJSON, err := json.Marshal(formData)
@@ -39,11 +94,8 @@ func (d *Database) CreateRegistration(ctx context.Context, tsaService *tsaservic
 	genTime := token.GenTime
 
 	// Save the contract in a file in the /data/contracts directory
-	// First we assign a unique name based in the date and the organization id
-	contractFileName := fmt.Sprintf("%s_%s.pdf", time.Now().Format("20060102150405"), formData.OrganizationNif)
-	contractFilePath := fmt.Sprintf("data/contracts/%s", contractFileName)
-	if err := os.WriteFile(contractFilePath, contractDocument, 0644); err != nil {
-		err = errl.Errorf("writing contract file: %w", err)
+	contractFilePath, err := writeContractFile(formData.OrganizationNif, contractDocument)
+	if err != nil {
 		slog.Error(err.Error())
 		return err
 	}
@@ -76,7 +128,7 @@ func (d *Database) CreateRegistration(ctx context.Context, tsaService *tsaservic
 		) VALUES (?, ?, ?, ?, jsonb(?), ?, ?, ?, ?, ?)
 	`
 
-	if certificateData.OrganizationID == "VATES-12345678J" {
+	if certificateData.OrganizationID == TestOrganizationIdentifier {
 		query += `
 			ON CONFLICT(organization_identifier) DO UPDATE SET
 				organization = excluded.organization,
@@ -91,21 +143,33 @@ func (d *Database) CreateRegistration(ctx context.Context, tsaService *tsaservic
 	}
 
 	// Create a new registration
-	_, err = d.db.Exec(query,
-		certificateData.OrganizationID,
-		certificateData.Subject.Organization,
-		email,
-		certificateData.Subject.Country,
-		formDataJSON,
-		contractFilePath,
-		certificateData.CertificateDER,
-		timestamp,
-		genTime,
-		genTime,
-	)
+	err = d.inTransaction(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(query,
+			certificateData.OrganizationID,
+			certificateData.Subject.Organization,
+			email,
+			certificateData.Subject.Country,
+			formDataJSON,
+			contractFilePath,
+			certificateData.CertificateDER,
+			timestamp,
+			genTime,
+			genTime,
+		); err != nil {
+			var sqliteErr sqlite3.Error
+			if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
+				return ErrAlreadyRegistered
+			}
+			return err
+		}
+		if inTx != nil {
+			return inTx(tx)
+		}
+		return nil
+	})
 
 	if err != nil {
-		// Delete the file
+		// Delete the file, which no registration refers to
 		if err := os.Remove(contractFilePath); err != nil {
 			err = errl.Errorf("removing contract file: %w", err)
 			slog.Error(err.Error())
@@ -116,6 +180,19 @@ func (d *Database) CreateRegistration(ctx context.Context, tsaService *tsaservic
 
 	slog.Info("Created registration", "email", email, "org_id", certificateData.OrganizationID)
 	return nil
+}
+
+// inTransaction runs f in a transaction, committed if f succeeds.
+func (d *Database) inTransaction(f func(tx *sql.Tx) error) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	if err := f(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // UpdateRegistration generates the contract document for the registration identified by organizationIdentifier
@@ -140,11 +217,8 @@ func (d *Database) UpdateRegistration(ctx context.Context, tsaService *tsaservic
 	timestamp := token.Response
 
 	// Save the contract in a file in the /data/contracts directory
-	// First we assign a unique name based in the date and the organization id
-	contractFileName := fmt.Sprintf("%s_%s.pdf", time.Now().Format("20060102150405"), formData.OrganizationNif)
-	contractFilePath := fmt.Sprintf("data/contracts/%s", contractFileName)
-	if err := os.WriteFile(contractFilePath, contractDocument, 0644); err != nil {
-		err = errl.Errorf("writing contract file: %w", err)
+	contractFilePath, err := writeContractFile(formData.OrganizationNif, contractDocument)
+	if err != nil {
 		slog.Error(err.Error())
 		return err
 	}
