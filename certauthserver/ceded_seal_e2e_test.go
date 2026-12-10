@@ -2,7 +2,14 @@ package certauth
 
 import (
 	"context"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -72,7 +79,42 @@ type e2eEnv struct {
 	certSecIsRunning bool
 }
 
-func newE2EEnv(t *testing.T, beneficiary string) *e2eEnv {
+// managementPowers are the powers that the fake of Management gives to an organization: they name
+// it, so that a token with the powers of another organization is detected.
+func managementPowers(organizationIdentifier string) string {
+	return `[{"domain":"ISBE","function":"Onboarding","owner":"` + organizationIdentifier + `"}]`
+}
+
+// fakeManagement answers as Management for the organization of each request: the registration
+// (POST with the organization_identifier field) and the lookup (GET /organization/{id}).
+func fakeManagement(t *testing.T, r *recorder) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		org := strings.TrimPrefix(req.URL.Path, "/organization/")
+		if req.Method == http.MethodPost {
+			org = req.FormValue("organization_identifier")
+		}
+		r.mu.Lock()
+		r.reqs = append(r.reqs, req.Method+" "+req.URL.Path+" "+org)
+		r.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		var body any
+		switch req.Method {
+		case http.MethodPost:
+			body = map[string]any{"organization_identifier": org, "powers": managementPowers(org)}
+		case http.MethodGet:
+			var policies []any
+			_ = json.Unmarshal([]byte(managementPowers(org)), &policies)
+			body = map[string]any{"organization_identifier": org, "role": map[string]any{"policies": policies}}
+		default:
+			body = map[string]any{}
+		}
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func newE2EEnv(t *testing.T) *e2eEnv {
 	t.Helper()
 	// WeasyPrint: a fake that returns a PDF
 	bin := t.TempDir()
@@ -105,10 +147,10 @@ func newE2EEnv(t *testing.T, beneficiary string) *e2eEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.managementURL = env.management.server(t, http.StatusOK, `{"organization_identifier":"`+beneficiary+`","powers":"basic"}`).URL
+	s.managementURL = fakeManagement(t, env.management).URL
 	s.managementAPIKey = "test-key"
 
-	if _, err := e.raw.Exec(`INSERT INTO registrations (organization_identifier, organization, email, country) VALUES (?, 'ALASTRIA', 'alastria@example.com', 'ES')`, sealHolder); err != nil {
+	if _, err := e.raw.Exec(`INSERT INTO registrations (organization_identifier, organization, email, country, contract_form, eidas_cert, contract_document) VALUES (?, 'ALASTRIA', 'alastria@example.com', 'ES', jsonb('{"organization_name":"ALASTRIA"}'), '', 'alastria.pdf')`, sealHolder); err != nil {
 		t.Fatal(err)
 	}
 
@@ -165,85 +207,326 @@ func (env *e2eEnv) present(t *testing.T, header string) (*models.AuthProcess, st
 	return p, body
 }
 
-// TestCededSealEndToEnd registers a foreign company with a simulated seal of Alastria ceded to it,
-// with the profile of the DigitelTS sample, from the certificate received by CertSec to the tokens
-// of the relying party.
-func TestCededSealEndToEnd(t *testing.T) {
-	env := newE2EEnv(t, sealBeneficiary)
-	s := env.s
-	header, seal := newSimulatedCA(t).cededSeal(t, sealBeneficiary+" onboarding ISBE")
+// organization is a company that registers in the end-to-end tests
+type organization struct {
+	id, name, email, country string
+}
 
-	// 1-3. CertSec receives the seal; CertAuth validates it with EU DSS and asks for the email.
-	// The registration of Alastria is not used.
+// register runs the onboarding of a new organization with the certificate: email, contract form,
+// contract review and acceptance. It returns the process and the SSO cookie set at the end.
+func (env *e2eEnv) register(t *testing.T, header string, o organization) (*models.AuthProcess, *http.Cookie) {
+	t.Helper()
 	p, body := env.present(t, header)
 	accepted, attempt := p.AcceptedCertificate()
-	if accepted == nil || !accepted.CededSeal || !accepted.EIDASCertificate || accepted.OrganizationID != sealBeneficiary || env.dssCalls() != 1 {
-		t.Fatalf("certificate not accepted as a ceded eIDAS seal of %s: %+v", sealBeneficiary, accepted)
-	}
-	if !accepted.Certificate.Equal(seal) {
-		t.Fatalf("CertSec did not hand over the seal (the first certificate of the chain)")
-	}
-	if p.Completed() != nil || strings.Contains(body, "alastria@example.com") {
-		t.Fatalf("the seal used the registration of Alastria")
+	if accepted == nil || accepted.OrganizationID != o.id || p.Completed() != nil || strings.Contains(body, "alastria@example.com") {
+		t.Fatalf("certificate of %s not accepted for a new registration: %+v", o.id, accepted)
 	}
 
-	// 4. The email is verified (the code would arrive by email)
-	p.SetEmailVerification(attempt, "jean@acme.example", "123456")
-	_, body = env.do(t, postForm(verifyEmailCodeEndpoint, url.Values{"auth_code": {p.Code}, "email": {"jean@acme.example"}, "verification_code": {"123456"}}))
-	if !strings.Contains(body, `name="organization_name"`) || !strings.Contains(body, sealBeneficiary) {
-		t.Fatalf("contract form without the organization name to enter or the identifier of the seal")
+	p.SetEmailVerification(attempt, o.email, "123456")
+	_, body = env.do(t, postForm(verifyEmailCodeEndpoint, url.Values{"auth_code": {p.Code}, "email": {o.email}, "verification_code": {"123456"}}))
+	if !strings.Contains(body, o.id) {
+		t.Fatalf("contract form without the identifier %s", o.id)
+	}
+	if accepted.CededSeal {
+		// Nothing of the holder is prefilled for the company: name, NIF, address (the contract
+		// names Alastria, with its NIF, only as the other party)
+		if !strings.Contains(body, `name="organization_name"`) {
+			t.Fatalf("contract form without the organization name to enter")
+		}
+		for _, holderData := range []string{"ASOCIACION CONSORCIO RED ALASTRIA", sealHolder, `value="G87936159"`, "Calle de Alastria"} {
+			if strings.Contains(body, holderData) {
+				t.Fatalf("contract form of %s with data of the holder: %s", o.id, holderData)
+			}
+		}
 	}
 
-	// 5. The user fills the form, reviews the contract and accepts it
+	// The country and the identifier of the form are ignored: they come from the certificate
 	form := url.Values{
-		"auth_code": {p.Code}, "organization_name": {"ACME SARL"}, "organization_country": {"ES"},
-		"organization_address": {"1 rue de Rivoli, Paris"}, "organization_nif": {sealHolder},
-		"representative_title": {"D."}, "representative_name": {"Jean Dupont"}, "representative_email": {"jean@acme.example"},
+		"auth_code": {p.Code}, "organization_name": {o.name}, "organization_country": {"ES"},
+		"organization_address": {"1 Main Street"}, "organization_nif": {sealHolder},
+		"representative_title": {"D."}, "representative_name": {"Legal Representative"}, "representative_email": {o.email},
 		"contract_base": {"on"}, "contract_basic": {"on"},
 	}
 	resp, body := env.do(t, postForm(presentContractForAcceptanceEndpoint, form))
-	if resp.StatusCode != fiber.StatusOK || !strings.Contains(body, "ACME SARL") || strings.Contains(body, sealHolder) {
-		t.Fatalf("contract to review: status %d", resp.StatusCode)
+	if resp.StatusCode != fiber.StatusOK || !strings.Contains(body, o.name) || !strings.Contains(body, o.id) || strings.Contains(body, sealHolder) {
+		t.Fatalf("contract to review of %s: status %d", o.id, resp.StatusCode)
 	}
 	resp, body = env.do(t, postForm(contractAcceptedEndpoint, form))
 	if resp.StatusCode != fiber.StatusFound || !strings.HasPrefix(resp.Header.Get("Location"), testRedirectURL) {
 		t.Fatalf("contract accepted: status %d, location %q: %.500s", resp.StatusCode, resp.Header.Get("Location"), body)
 	}
+	for _, c := range resp.Cookies() {
+		if c.Name == "__Http-sso_certauth" {
+			return p, c
+		}
+	}
+	t.Fatalf("no SSO cookie after the registration of %s", o.id)
+	return nil, nil
+}
 
-	// The company is registered with the identifier and country of the seal and the name entered
-	var org, country, email string
-	if err := env.raw.QueryRow(`SELECT organization, country, email FROM registrations WHERE organization_identifier = ?`, sealBeneficiary).Scan(&org, &country, &email); err != nil {
-		t.Fatalf("registration of %s: %v", sealBeneficiary, err)
+// login authenticates again an organization that is already registered: no email nor contract
+func (env *e2eEnv) login(t *testing.T, header, organizationIdentifier string) *models.AuthProcess {
+	t.Helper()
+	p, _ := env.present(t, header)
+	done := p.Completed()
+	if done == nil || done.Certificate == nil || done.Certificate.OrganizationID != organizationIdentifier {
+		t.Fatalf("registered organization %s not authenticated directly: %+v", organizationIdentifier, done)
 	}
-	if org != "ACME SARL" || country != "FR" || email != "jean@acme.example" {
-		t.Fatalf("registration: %q %q %q", org, country, email)
-	}
-	if err := env.raw.QueryRow(`SELECT email FROM registrations WHERE organization_identifier = ?`, sealHolder).Scan(&email); err != nil || email != "alastria@example.com" {
-		t.Fatalf("registration of Alastria changed: %q %v", email, err)
-	}
-	if ev, err := s.db.GetRegistrationEvidence(sealBeneficiary); err != nil || len(ev.Timestamp) == 0 {
-		t.Fatalf("registration without timestamped evidence: %v", err)
-	}
+	return p
+}
 
-	// TMF and Management received the company, never Alastria
-	for name, r := range map[string]*recorder{"TMF": env.tmf, "Management": env.management} {
-		if all := r.all(); !strings.Contains(all, sealBeneficiary) || strings.Contains(all, sealHolder) {
-			t.Fatalf("%s requests:\n%s", name, all)
+// loginWithSSO starts an authorization with the SSO cookie and returns the process it completes
+func (env *e2eEnv) loginWithSSO(t *testing.T, cookie *http.Cookie) *models.AuthProcess {
+	t.Helper()
+	q := url.Values{"response_type": {"code"}, "client_id": {testClientID}, "redirect_uri": {testRedirectURL}, "scope": {"openid eidas"}, "state": {"s"}}
+	req := httptest.NewRequest("GET", authorization_endpoint+"?"+q.Encode(), nil)
+	req.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
+	resp, _ := env.do(t, req)
+	location, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil || !strings.HasPrefix(location.String(), testRedirectURL) {
+		t.Fatalf("SSO session not reused: %q", resp.Header.Get("Location"))
+	}
+	p, found := env.s.authprocCache.Get(location.Query().Get("code"))
+	if !found {
+		t.Fatalf("no authentication process for the SSO redirection")
+	}
+	return p
+}
+
+// tokens exchanges the code of the process and returns the decoded claims of its ID and access tokens
+func (env *e2eEnv) tokens(t *testing.T, p *models.AuthProcess) (id, at map[string]any) {
+	t.Helper()
+	resp, body := env.do(t, postForm(token_endpoint, url.Values{"grant_type": {"authorization_code"}, "code": {p.Code}, "client_id": {testClientID}}))
+	var tokens map[string]any
+	if resp.StatusCode != fiber.StatusOK || json.Unmarshal([]byte(body), &tokens) != nil {
+		t.Fatalf("token endpoint: status %d: %s", resp.StatusCode, body)
+	}
+	decode := func(name string) map[string]any {
+		parts := strings.Split(fmt.Sprint(tokens[name]), ".")
+		if len(parts) != 3 {
+			t.Fatalf("%s is not a JWT", name)
+		}
+		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		var claims map[string]any
+		if err != nil || json.Unmarshal(payload, &claims) != nil {
+			t.Fatalf("%s: undecodable claims", name)
+		}
+		return claims
+	}
+	return decode("id_token"), decode("access_token")
+}
+
+// claim returns the value at a dotted path of the claims, or nil
+func claim(claims map[string]any, path string) any {
+	var v any = claims
+	for _, k := range strings.Split(path, ".") {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		v = m[k]
+	}
+	return v
+}
+
+// checkClaims checks the claims at each path (nil: absent)
+func checkClaims(t *testing.T, token string, claims map[string]any, want map[string]any) {
+	t.Helper()
+	for path, w := range want {
+		if got := claim(claims, path); fmt.Sprint(got) != fmt.Sprint(w) {
+			t.Errorf("%s %s = %v, want %v", token, path, got, w)
+		}
+	}
+}
+
+// checkCededSealTokens checks that the tokens of a ceded seal identify the beneficiary everywhere,
+// and that the holder appears only as such in certificate_holder (and in the certificate itself).
+func checkCededSealTokens(t *testing.T, o organization, seal *x509.Certificate, id, at map[string]any) {
+	t.Helper()
+	checkClaims(t, "ID token", id, map[string]any{
+		"sub": o.id, "organization_identifier": o.id, "user_identifier": o.id, "serial_number": o.id,
+		"organization": o.name, "name": o.name, "country": o.country, "email": o.email,
+		"power":      managementPowers(o.id),
+		"given_name": nil, "family_name": nil, "organizational_unit": nil, "street_address": nil, "locality": nil, "postal_code": nil,
+		"ceded_seal": true,
+		"certificate_holder.organization_identifier": sealHolder,
+		"certificate_holder.serial_number":           "G87936159",
+		"certificate_holder.organization":            "ASOCIACION CONSORCIO RED ALASTRIA",
+	})
+	mandate := "vc.credentialSubject.mandate."
+	checkClaims(t, "access token", at, map[string]any{
+		mandate + "mandatee.id": o.id, mandate + "mandatee.employeeId": o.id, mandate + "mandatee.firstName": "", mandate + "mandatee.lastName": "",
+		mandate + "mandator.id": "did:elsi:" + o.id, mandate + "mandator.organizationIdentifier": o.id, mandate + "mandator.serialNumber": o.id,
+		mandate + "mandator.organization": o.name, mandate + "mandator.country": o.country,
+		"ceded_seal": true, "certificate_holder.organization_identifier": sealHolder, "certificate_holder.serial_number": "G87936159",
+	})
+
+	// No other claim carries data of the holder
+	for name, claims := range map[string]map[string]any{"ID token": id, "access token": at} {
+		c := maps.Clone(claims)
+		delete(c, "certificate_holder")
+		delete(c, "eidas_cert")
+		if vc, ok := c["vc"].(map[string]any); ok {
+			vc = maps.Clone(vc)
+			delete(vc, "issuer") // the issuer of the access token, the same for everybody
+			c["vc"] = vc
+		}
+		raw, _ := json.Marshal(c)
+		for _, holderData := range []string{sealHolder, "G87936159", "ALASTRIA", "Calle de Alastria", "Madrid", "28001", "seal@alastria"} {
+			if strings.Contains(string(raw), holderData) {
+				t.Errorf("%s of %s carries %q of the holder: %s", name, o.id, holderData, raw)
+			}
 		}
 	}
 
-	// 6. The relying party gets tokens for the company
-	status, claims := env.exchange(t, p)
-	if status != fiber.StatusOK || !strings.Contains(claims, `"organization_identifier":"`+sealBeneficiary+`"`) ||
-		!strings.Contains(claims, "did:elsi:"+sealBeneficiary) || strings.Contains(claims, `"organization_identifier":"`+sealHolder+`"`) {
-		t.Fatalf("tokens: status %d, claims %s", status, claims)
+	// The certificate, the evidence of the authentication, is the seal as issued to the holder
+	der, _ := base64.StdEncoding.DecodeString(fmt.Sprint(id["eidas_cert"]))
+	if cert, err := x509.ParseCertificate(der); err != nil || !cert.Equal(seal) {
+		t.Errorf("eidas_cert of %s is not the seal: %v", o.id, err)
 	}
+}
+
+// TestCededSealsOfTwoOrganizations registers and authenticates two companies with simulated seals
+// of Alastria ceded to each of them (same holder, same serialNumber G87936159), with the profile
+// of the DigitelTS sample, from the certificate received by CertSec to the tokens of the relying
+// party. Their identities, registrations, DIDs and powers must never mix, between them nor with
+// Alastria, also when they authenticate again, renew their seal or reuse their SSO session.
+func TestCededSealsOfTwoOrganizations(t *testing.T) {
+	env := newE2EEnv(t)
+	s := env.s
+	ca := newSimulatedCA(t)
+	orgs := []organization{
+		{sealBeneficiary, "ACME SARL", "jean@acme.example", "FR"},
+		{"NTRNL-12345678", "Tulip BV", "anna@tulip.example", "NL"},
+	}
+	cookies := map[string]*http.Cookie{}
+	for _, o := range orgs {
+		header, seal := ca.cededSeal(t, o.id+" onboarding ISBE")
+		if !strings.Contains(seal.Subject.String(), "SERIALNUMBER=G87936159") {
+			t.Fatalf("the simulated seal is not issued to the holder: %s", seal.Subject)
+		}
+
+		dss := env.dssCalls()
+		p, cookie := env.register(t, header, o)
+		cookies[o.id] = cookie
+
+		// CertAuth validated the seal itself as eIDAS, and kept the subject of the holder as evidence
+		accepted := p.Completed().Certificate
+		if !accepted.CededSeal || !accepted.EIDASCertificate || env.dssCalls() != dss+1 || !accepted.Certificate.Equal(seal) {
+			t.Fatalf("%s: not accepted as a ceded eIDAS seal: %+v", o.id, accepted)
+		}
+		if h := accepted.Holder; h == nil || h.OrganizationIdentifier != sealHolder || h.SerialNumber != "G87936159" ||
+			h.Organization != "ASOCIACION CONSORCIO RED ALASTRIA" || h.CommonName != o.id+" onboarding ISBE" || h.StreetAddress != "Calle de Alastria 1" {
+			t.Fatalf("%s: subject of the holder not kept as it is: %+v", o.id, h)
+		}
+
+		id, at := env.tokens(t, p)
+		checkCededSealTokens(t, o, seal, id, at)
+
+		// 2. Authenticating again with the same seal: same identity, without registering again
+		id, at = env.tokens(t, env.login(t, header, o.id))
+		checkCededSealTokens(t, o, seal, id, at)
+
+		// 3. A renewed seal (new key and serial number, same beneficiary): same identity
+		renewedHeader, renewed := ca.cededSeal(t, o.id+" onboarding ISBE")
+		if renewed.SerialNumber.Cmp(seal.SerialNumber) == 0 {
+			t.Fatalf("the renewed seal is the same certificate")
+		}
+		id, at = env.tokens(t, env.login(t, renewedHeader, o.id))
+		checkCededSealTokens(t, o, renewed, id, at)
+	}
+
+	// 4. Each SSO session gives the identity of its own organization
+	for _, o := range orgs {
+		id, at := env.tokens(t, env.loginWithSSO(t, cookies[o.id]))
+		checkClaims(t, "SSO ID token", id, map[string]any{"sub": o.id, "user_identifier": o.id, "organization": o.name, "power": managementPowers(o.id)})
+		checkClaims(t, "SSO access token", at, map[string]any{"vc.credentialSubject.mandate.mandator.id": "did:elsi:" + o.id})
+	}
+
+	// Independent registrations, and the one of Alastria unchanged
+	for _, o := range orgs {
+		var name, country, email string
+		if err := env.raw.QueryRow(`SELECT organization, country, email FROM registrations WHERE organization_identifier = ?`, o.id).Scan(&name, &country, &email); err != nil {
+			t.Fatalf("registration of %s: %v", o.id, err)
+		}
+		if name != o.name || country != o.country || email != o.email {
+			t.Fatalf("registration of %s: %q %q %q", o.id, name, country, email)
+		}
+		if ev, err := s.db.GetRegistrationEvidence(o.id); err != nil || len(ev.Timestamp) == 0 {
+			t.Fatalf("registration of %s without timestamped evidence: %v", o.id, err)
+		}
+	}
+	var name, country, email string
+	var count int
+	if err := env.raw.QueryRow(`SELECT organization, country, email FROM registrations WHERE organization_identifier = ?`, sealHolder).Scan(&name, &country, &email); err != nil ||
+		name != "ALASTRIA" || country != "ES" || email != "alastria@example.com" {
+		t.Fatalf("registration of Alastria changed: %q %q %q %v", name, country, email, err)
+	}
+	if err := env.raw.QueryRow(`SELECT count(*) FROM registrations`).Scan(&count); err != nil || count != 3 {
+		t.Fatalf("%d registrations, want Alastria and the two companies", count)
+	}
+
+	// TMF and Management received each company on its own, never Alastria
+	for name, r := range map[string]*recorder{"TMF": env.tmf, "Management": env.management} {
+		all := r.all()
+		for _, line := range strings.Split(all, "\n") {
+			if strings.Contains(line, orgs[0].id) && strings.Contains(line, orgs[1].id) {
+				t.Fatalf("%s request mixing both companies: %s", name, line)
+			}
+		}
+		if !strings.Contains(all, orgs[0].id) || !strings.Contains(all, orgs[1].id) || strings.Contains(all, sealHolder) || strings.Contains(all, "G87936159") {
+			t.Fatalf("%s requests:\n%s", name, all)
+		}
+	}
+}
+
+// TestOrdinaryCertificatesWithCededSeals checks that recognising ceded seals changes nothing for the
+// other certificates: a seal of a company in its own name and a personal certificate of a
+// representative of Alastria itself keep their own identity, without the ceded seal claims.
+func TestOrdinaryCertificatesWithCededSeals(t *testing.T) {
+	env := newE2EEnv(t)
+	ca := newSimulatedCA(t)
+
+	// A company with a seal in its own name: the organization, NIF and name of the certificate
+	o := organization{"VATES-B00000000", "OWN SEAL S.L.", "admin@ownseal.example", "ES"}
+	header, _ := ca.ownSeal(t, o.name, o.id, "B00000000")
+	p, _ := env.register(t, header, o)
+	if accepted := p.Completed().Certificate; accepted.CededSeal || accepted.Holder != nil {
+		t.Fatalf("own seal taken as a ceded seal: %+v", accepted)
+	}
+	id, at := env.tokens(t, p)
+	checkClaims(t, "ID token", id, map[string]any{
+		"sub": o.id, "organization_identifier": o.id, "user_identifier": "B00000000", "serial_number": "B00000000",
+		"organization": o.name, "ceded_seal": nil, "certificate_holder": nil,
+	})
+	checkClaims(t, "access token", at, map[string]any{
+		"vc.credentialSubject.mandate.mandatee.id": "B00000000", "vc.credentialSubject.mandate.mandator.id": "did:elsi:" + o.id,
+		"ceded_seal": nil, "certificate_holder": nil,
+	})
+
+	// A legal representative of Alastria (a natural person): Alastria itself, already registered
+	header, _ = ca.seal(t, pkix.Name{
+		CommonName: "MARIA GARCIA LOPEZ", SerialNumber: "IDCES-12345678Z",
+		Organization: []string{"ASOCIACION CONSORCIO RED ALASTRIA"}, Country: []string{"ES"},
+		ExtraNames: []pkix.AttributeTypeAndValue{
+			{Type: oidOrganizationIdentifer, Value: asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte(sealHolder)}},
+			{Type: asn1.ObjectIdentifier{2, 5, 4, 42}, Value: "MARIA"},
+			{Type: asn1.ObjectIdentifier{2, 5, 4, 4}, Value: "GARCIA LOPEZ"},
+		},
+	})
+	id, at = env.tokens(t, env.login(t, header, sealHolder))
+	checkClaims(t, "ID token", id, map[string]any{
+		"sub": sealHolder, "organization_identifier": sealHolder, "user_identifier": "IDCES-12345678Z",
+		"organization": "ASOCIACION CONSORCIO RED ALASTRIA", "given_name": "MARIA", "ceded_seal": nil, "certificate_holder": nil,
+		"power": managementPowers(sealHolder),
+	})
+	checkClaims(t, "access token", at, map[string]any{"vc.credentialSubject.mandate.mandatee.id": "IDCES-12345678Z", "certificate_holder": nil})
 }
 
 // TestSimulatedSealCommonNames presents simulated seals of Alastria with different commonNames:
 // only those naming another organization with its country are accepted, for that organization.
 func TestSimulatedSealCommonNames(t *testing.T) {
-	env := newE2EEnv(t, sealBeneficiary)
+	env := newE2EEnv(t)
 	ca := newSimulatedCA(t)
 	cases := []struct {
 		cn   string

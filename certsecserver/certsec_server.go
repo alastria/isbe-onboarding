@@ -590,7 +590,7 @@ func (s *CertSecServer) handleCertificateAuth(c *fiber.Ctx) error {
 	// beneficiary in its commonName. The certificate is still validated as eIDAS by CertAuth: only
 	// the organization it acts for changes. A seal of the holder that does not name a valid
 	// beneficiary is rejected, so that it never acts as the holder itself.
-	cededSeal := false
+	var holder *x509util.ELSIName
 	if !manuallyApproved && s.cededSeal.IsHolderSeal(subject) {
 		beneficiary, err := s.cededSeal.Beneficiary(cert, subject)
 		if err != nil {
@@ -598,12 +598,13 @@ func (s *CertSecServer) handleCertificateAuth(c *fiber.Ctx) error {
 		}
 		slog.Info("Certificate is a ceded seal", "auth_code", authCode, "certificate_sha256", fingerprint,
 			"holder", subject.OrganizationIdentifier, "organization_identifier", beneficiary.OrganizationIdentifier)
-		subject.OrganizationIdentifier = beneficiary.OrganizationIdentifier
-		subject.Country = beneficiary.Country
-		// The organization name of the seal is the holder's, not the beneficiary's
-		subject.Organization = ""
-		cededSeal = true
+		// The subject of the seal is the holder's: it is kept as it is, and the beneficiary gets an
+		// effective subject of its own, without any attribute of the holder (its serialNumber is
+		// the holder's NIF, shared by all the seals it cedes)
+		holder = subject
+		subject = beneficiary.Subject(holder)
 	}
+	cededSeal := holder != nil
 
 	// For testing we accept personal certificates, but we do not accept that both
 	// the organizationIdentifier and the serialNumber are empty.
@@ -659,6 +660,7 @@ func (s *CertSecServer) handleCertificateAuth(c *fiber.Ctx) error {
 
 	certData.ManuallyApproved = manuallyApproved
 	certData.CededSeal = cededSeal
+	certData.Holder = holder
 
 	// Set the certificate data in the auth request for later retrieval
 	if !authProcess.SetCertificate(attempt, certData) {

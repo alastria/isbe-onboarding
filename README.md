@@ -154,6 +154,32 @@ still validated as eIDAS by CertAuth. The user enters the names of the organizat
 representative in the contract form. `CEDED_SEAL_POLICY_OIDS` can restrict ceded seals to the
 certificate policies of the QTSP.
 
+### Identity of a ceded seal
+
+Every seal that Alastria cedes has the same holder attributes (its `organizationIdentifier`, its
+NIF in `serialNumber`, its name, address and unit). None of them identifies the beneficiary, so
+CertSec does not edit the subject of the seal: it builds an **effective subject** for the
+beneficiary from scratch and keeps the subject of the seal apart, unmodified, as evidence.
+
+| Claim (ID token / access token) | Ordinary seal | Ceded seal |
+| --- | --- | --- |
+| `sub`, `organization_identifier`, `mandator.organizationIdentifier` | `organizationIdentifier` of the certificate | identifier of the beneficiary (`CN`) |
+| `user_identifier`, `serial_number`, `mandatee.id`, `mandatee.employeeId`, `mandator.serialNumber` | `serialNumber` of the certificate (the organization's NIF) | identifier of the beneficiary |
+| `mandator.id` (DID) | `did:elsi:` + `organizationIdentifier` | `did:elsi:` + identifier of the beneficiary |
+| `organization`, `name`, `mandator.organization` | `O` of the certificate | name registered in the contract form |
+| `country` | `C` of the certificate | country of the identifier of the beneficiary |
+| `given_name`, `family_name`, address, unit | from the certificate | none (a seal identifies no person, and none is made up) |
+| `eidas_cert` | the certificate | the seal, as issued to Alastria (evidence) |
+| `ceded_seal`, `certificate_holder` | absent | `true`, and the `organization_identifier`, `serial_number`, `organization` and `country` of Alastria |
+
+As with any seal, the principal of a ceded seal is the organization itself. Its identifier is
+derived from the `CN`, so it stays the same when the seal is renewed. It is unique per
+beneficiary, and its ETSI prefix (`VAT`, `NTR`, `PSD`, `xx:`) is reserved for legal persons, so it
+cannot match a natural person's identifier (`IDC`, `PAS`, `PNO`, `TIN` or a bare national number).
+The registration, TMF, Management (and hence the powers), the SSO session and the tokens all use
+the beneficiary. The holder appears only in `certificate_holder`. Relying parties must never use
+that claim, nor the subject of `eidas_cert`, to identify the user or its organization.
+
 ## Observability
 
 The onboard application exposes Prometheus metrics at the `/metrics` endpoint of the CertAuth service. 

@@ -193,6 +193,8 @@ func (s *JWTService) GenerateAccessTokenForCert(authProcess *models.AuthProcess,
 
 	claims["vc"] = vc
 
+	addCertificateHolderClaims(claims, certData)
+
 	// Create token
 	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 

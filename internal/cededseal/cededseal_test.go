@@ -129,3 +129,29 @@ func TestBeneficiary(t *testing.T) {
 		})
 	}
 }
+
+func TestBeneficiarySubject(t *testing.T) {
+	holder := &x509util.ELSIName{
+		OrganizationIdentifier: "VATES-G87936159", SerialNumber: "G87936159", Organization: "ALASTRIA",
+		OrganizationalUnit: "ISBE", StreetAddress: "Calle 1", Locality: "Madrid", PostalCode: "28001", Province: "Madrid",
+		Country: "ES", CommonName: "VATFR-123 onboarding ISBE", EmailAddress: "seal@alastria.example",
+	}
+	before := *holder
+	b, err := ParseCommonName(holder.CommonName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := b.Subject(holder)
+	want := x509util.ELSIName{OrganizationIdentifier: "VATFR-123", SerialNumber: "VATFR-123", Country: "FR", CommonName: "VATFR-123 onboarding ISBE"}
+	if *got != want {
+		t.Fatalf("got %+v, want %+v", *got, want)
+	}
+	if *holder != before {
+		t.Fatalf("the subject of the seal was modified: %+v", *holder)
+	}
+	// Stable across renewals and distinct per beneficiary
+	other, _ := ParseCommonName("NTRNL-12345678 onboarding ISBE")
+	if *b.Subject(holder) != want || other.Subject(holder).SerialNumber == got.SerialNumber {
+		t.Fatalf("principal not stable or not distinct")
+	}
+}

@@ -90,6 +90,32 @@ func (c *Config) Beneficiary(cert *x509.Certificate, subject *x509util.ELSIName)
 	return b, nil
 }
 
+// Subject returns the effective subject of a ceded seal: the beneficiary acting through the seal.
+// It is built from scratch, never by editing the subject of the seal, so that no attribute of the
+// holder (its name, its NIF in serialNumber, its address, its unit, its email) can leak into the
+// registration, the contract or the tokens of the beneficiary. The subject of the seal itself is
+// kept apart as evidence (models.CertificateData.Holder) and is not modified.
+//
+// A seal identifies a legal person, not a natural person: there is no givenName nor surname, and
+// none is made up. As with any other seal, the principal (serialNumber, which becomes the
+// user_identifier and the mandatee id of the tokens) is the organization itself, here the
+// identifier of the beneficiary in the ETSI EN 319 412-1 format. It is deterministic (it comes from
+// the CN), stable across renewals of the seal, unique per beneficiary and namespaced: the legal
+// person prefixes (VAT, NTR, PSD, xx:) cannot match the identifier of a natural person (IDC, PAS,
+// PNO, TIN, ... or a bare national number). The organization name is not in the seal: CertAuth
+// adds the registered one.
+func (b Beneficiary) Subject(seal *x509util.ELSIName) *x509util.ELSIName {
+	s := &x509util.ELSIName{
+		OrganizationIdentifier: b.OrganizationIdentifier,
+		SerialNumber:           b.OrganizationIdentifier,
+		Country:                b.Country,
+	}
+	if seal != nil {
+		s.CommonName = seal.CommonName
+	}
+	return s
+}
+
 func hasPolicy(cert *x509.Certificate, oids []string) bool {
 	if cert == nil {
 		return false

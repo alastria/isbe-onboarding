@@ -283,6 +283,9 @@ func (s *CertAuthServer) pageRequestEmail(c *fiber.Ctx) error {
 		// Bypass email validation and return directly to caller
 		slog.Debug("bypass email validation", "code", authProcess.Code, "redirect_uri", authProcess.RedirectURI)
 
+		// A ceded seal does not carry the name of its beneficiary: the tokens get the registered one
+		certData = certData.WithRegisteredOrganization(formData.OrganizationName)
+
 		// Store email of the user in the authProcess struct
 		if !authProcess.CompleteCertificateFlow(attempt, certData, email, powers) {
 			return errl.Errorf("the certificate changed during the authentication")
@@ -988,6 +991,10 @@ func (s *CertAuthServer) handleContractAccepted(c *fiber.Ctx) error {
 			"error": "the registration could not be completed, please try again later",
 		})
 	}
+
+	// A ceded seal does not carry the name of its beneficiary: from now on (SSO session and tokens)
+	// it is the registered one
+	certData = certData.WithRegisteredOrganization(formData.OrganizationName)
 
 	// Register in the TMF server the new Organization
 	request := tmfservice.RegistrationRequest{

@@ -60,9 +60,39 @@ func newSimulatedCA(t *testing.T) *simulatedCA {
 
 // cededSeal issues a seal with the profile of the DigitelTS sample (subject attributes, policies,
 // qcStatements, key usages, CRL, AIA, two years of validity) issued to Alastria, with the given
-// commonName. It returns the chain as the reverse proxy (Caddy) sends it in the
-// tls-client-certificate header: URL-encoded PEM of the leaf and the CA.
+// commonName. Every seal has a new key and serial number, as a renewal. It returns the chain as the
+// reverse proxy (Caddy) sends it in the tls-client-certificate header: URL-encoded PEM of the leaf
+// and the CA.
 func (ca *simulatedCA) cededSeal(t *testing.T, commonName string) (header string, cert *x509.Certificate) {
+	t.Helper()
+	return ca.seal(t, pkix.Name{
+		CommonName:         commonName,
+		SerialNumber:       "G87936159",
+		OrganizationalUnit: []string{"ISBE"},
+		Organization:       []string{"ASOCIACION CONSORCIO RED ALASTRIA"},
+		Country:            []string{"ES"},
+		StreetAddress:      []string{"Calle de Alastria 1"},
+		Locality:           []string{"Madrid"},
+		PostalCode:         []string{"28001"},
+		// UTF8String, as in the DigitelTS sample
+		ExtraNames: []pkix.AttributeTypeAndValue{{Type: oidOrganizationIdentifer, Value: asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte(sealHolder)}}},
+	})
+}
+
+// ownSeal issues a seal with the same profile to an organization in its own name (not ceded)
+func (ca *simulatedCA) ownSeal(t *testing.T, organization, organizationIdentifier, serialNumber string) (header string, cert *x509.Certificate) {
+	t.Helper()
+	return ca.seal(t, pkix.Name{
+		CommonName:   organization,
+		SerialNumber: serialNumber,
+		Organization: []string{organization},
+		Country:      []string{"ES"},
+		ExtraNames:   []pkix.AttributeTypeAndValue{{Type: oidOrganizationIdentifer, Value: asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte(organizationIdentifier)}}},
+	})
+}
+
+// seal issues a certificate with the profile of the DigitelTS sample seal and the given subject
+func (ca *simulatedCA) seal(t *testing.T, subject pkix.Name) (header string, cert *x509.Certificate) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 3072) // as the DigitelTS sample
 	if err != nil {
@@ -79,16 +109,8 @@ func (ca *simulatedCA) cededSeal(t *testing.T, commonName string) (header string
 	skid := sha1.Sum(x509.MarshalPKCS1PublicKey(&key.PublicKey))
 	qcStatements, _ := hex.DecodeString(digitelTSSealQCStatements)
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject: pkix.Name{
-			CommonName:         commonName,
-			SerialNumber:       "G87936159",
-			OrganizationalUnit: []string{"ISBE"},
-			Organization:       []string{"ASOCIACION CONSORCIO RED ALASTRIA"},
-			Country:            []string{"ES"},
-			// UTF8String, as in the DigitelTS sample
-			ExtraNames: []pkix.AttributeTypeAndValue{{Type: oidOrganizationIdentifer, Value: asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte(sealHolder)}}},
-		},
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               subject,
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(2 * 365 * 24 * time.Hour),
 		BasicConstraintsValid: true,

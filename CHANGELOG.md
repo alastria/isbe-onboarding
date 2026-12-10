@@ -24,6 +24,13 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
   "onboarding ISBE") registra a esa organización y no a Alastria. El formulario del contrato pide su
   nombre. Activo por defecto en `local` e `isbe-dev`; se configura con `CEDED_SEAL_HOLDER_ORG_ID` y
   `CEDED_SEAL_POLICY_OIDS` (ver README).
+  Ningún atributo de Alastria identifica al beneficiario:
+  - `user_identifier`, `serial_number`, `mandatee.id` y `mandatee.employeeId` llevan el identificador
+    del beneficiario, no el NIF de Alastria.
+  - `organization` y `name` llevan el nombre registrado.
+  - El sujeto del sello se conserva sin cambios como evidencia, y los tokens lo indican con
+    `ceded_seal` y `certificate_holder`.
+  - El formulario no rellena la dirección de Alastria.
 
 ### Cambiado
 

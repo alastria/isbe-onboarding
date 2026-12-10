@@ -406,6 +406,13 @@
             var representative_name = contract_form.elements["representative_name"];
 
             // form.submit() skips the HTML validation of the required fields
+            var organization_name = contract_form.elements["organization_name"];
+            if (organization_name && organization_name.type === "text" && !organization_name.value.trim()) {
+                alert("You must enter the legal name of the Participant");
+                organization_name.focus();
+                return;
+            }
+
             if (!representative_name.value.trim()) {
                 alert("You must enter the full name of the legal representative");
                 if (representative_name.type === "text") {

@@ -26,6 +26,7 @@ import (
 	"github.com/alastria/isbe-onboarding/internal/cache"
 	"github.com/alastria/isbe-onboarding/internal/cededseal"
 	"github.com/alastria/isbe-onboarding/internal/models"
+	"github.com/alastria/isbe-onboarding/internal/util/x509util"
 	"github.com/alastria/isbe-onboarding/types"
 )
 
@@ -391,6 +392,19 @@ func TestCededSeal(t *testing.T) {
 			got := "rejected: "
 			if err == nil {
 				got = fmt.Sprintf("org=%s country=%s o=%s ceded=%v", cd.OrganizationID, cd.Subject.Country, cd.Subject.Organization, cd.CededSeal)
+				// A ceded seal acts as its beneficiary, with nothing of the holder, whose subject
+				// is kept as it is in the certificate
+				if cd.CededSeal {
+					want := x509util.ELSIName{OrganizationIdentifier: cd.OrganizationID, SerialNumber: cd.OrganizationID, Country: cd.Subject.Country, CommonName: tc.cert.cn}
+					if *cd.Subject != want {
+						t.Fatalf("effective subject of the beneficiary: %+v, want %+v", *cd.Subject, want)
+					}
+					if cd.Holder == nil || cd.Holder.OrganizationIdentifier != sealHolder || cd.Holder.Organization != tc.cert.organization || cd.Holder.Country != tc.cert.country || cd.Holder.CommonName != tc.cert.cn {
+						t.Fatalf("subject of the holder not kept: %+v", cd.Holder)
+					}
+				} else if cd.Holder != nil {
+					t.Fatalf("holder of a certificate that is not a ceded seal: %+v", cd.Holder)
+				}
 				if cd.Subject.OrganizationIdentifier != cd.OrganizationID || cd.CertificateType != "organizational" {
 					t.Fatalf("inconsistent certificate data: %+v", cd)
 				}
