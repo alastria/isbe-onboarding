@@ -134,24 +134,51 @@ is not removed.
 
 A company without an eIDAS certificate of its own (typically a foreign one) can register with a
 qualified electronic seal that Alastria obtains **in its own name** and cedes to the company. The
-seal carries Alastria's `organizationIdentifier`; the company is named only in the `CN`, with its
-identifier in the ETSI EN 319 412-1 format, optionally followed by `onboarding ISBE` (at most 128
-characters):
+seal carries Alastria's `organizationIdentifier`; the company is named only in the `CN`, which
+follows the pattern of the certificates of representatives: the person who represents the company,
+then the canonical identifier of the company in the ETSI EN 319 412-1 format in `(R: …)`. The `CN`
+has at most 64 characters (RFC 5280):
 
 ```
-VATFR-12345678901 onboarding ISBE
-NTRNL-12345678
-NL:KVK-12345678
+<identification number> <NAME SURNAMES> (R: <organization identifier>)
+
+12345678Z JUAN GARCIA LOPEZ (R: VATES-B90000006)
+123456789 JEAN DUPONT (R: VATFR-FR12345678901)
+123456789 JAN DE VRIES (R: VATNL-NL123456789B01)
 ```
+
+Only the identifier in `(R: …)` identifies the company. The person is informative: the number
+states no scheme nor country, so it never becomes an identifier, and the name only prefills the
+representative in the contract form, where the user can change it.
+
+What QTSPs (DigitelTS) must put in the seal:
+
+- `CN`: as above. The identifier in `(R: …)` carries its ETSI prefix and the country of the company
+  (`VATFR-…`, `NTRDE-…`; Greece is `VATEL-`), in upper case and without spaces or separators. It
+  must have **a single `-` followed by a letter**, because the DID signer rejects anything else
+  (see [Downstream restrictions](#downstream-restrictions)):
+  - VAT: the VAT number of the company, in any of its official spellings. CertSec writes it with
+    its country prefix when the national number begins with a digit (`VATFR-12345678901` becomes
+    `VATFR-FR12345678901`, as in VIES), so it is best to ask for that form, which is the one that
+    ends up in the DID. This is the preferred identifier whenever the company has a VAT number.
+  - `NTR`, `PSD` or national scheme: only if the number of the register begins with a letter and
+    has no `-` (`NTRDE-HRB123456`). Otherwise Alastria chooses an identifier that fits, as with the
+    manually approved certificates (`NTRGB-ISBELAB0001`).
+  If the `CN` does not fit in 64 characters, the name is shortened, never the `(R: …)`.
+- No `givenName` nor `surname`, even though the `CN` names a person: with them the certificate is
+  taken as a representative of Alastria and authenticates Alastria.
+- The rest of the subject is Alastria's (`organizationIdentifier`, `serialNumber`, `O`, `C=ES`).
+- Ideally a certificate policy specific to ceded seals, to set in `CEDED_SEAL_POLICY_OIDS`.
 
 CertSec takes any certificate of the holder (`CEDED_SEAL_HOLDER_ORG_ID`) without `givenName` and
 `surname` as a seal of the holder. It then registers the organization of the `CN` instead of the
 holder: its identifier becomes the `organizationIdentifier` and its country code the country. A seal
-of the holder whose `CN` does not name another organization is rejected, so it never acts as the
-holder. Certificates of the holder that identify a person (its representatives) are not affected.
-`LEI` identifiers are not accepted, because their country code (`XG`) is not a country. The seal is
-still validated as eIDAS by CertAuth. The user enters the names of the organization and of its
-representative in the contract form. `CEDED_SEAL_POLICY_OIDS` can restrict ceded seals to the
+of the holder whose `CN` does not follow the format or does not name another organization is
+rejected, so it never acts as the holder. Certificates of the holder that identify a person (its representatives) are not affected.
+`LEI` identifiers are not accepted, because their country code (`XG`) is not a country. The
+identifier is turned into its canonical form (see below). The seal is
+still validated as eIDAS by CertAuth. The user enters the name of the organization in the contract
+form and confirms the name of the representative. `CEDED_SEAL_POLICY_OIDS` can restrict ceded seals to the
 certificate policies of the QTSP.
 
 ### Identity of a ceded seal
@@ -163,12 +190,13 @@ beneficiary from scratch and keeps the subject of the seal apart, unmodified, as
 
 | Claim (ID token / access token) | Ordinary seal | Ceded seal |
 | --- | --- | --- |
-| `sub`, `organization_identifier`, `mandator.organizationIdentifier` | `organizationIdentifier` of the certificate | identifier of the beneficiary (`CN`) |
+| `sub`, `organization_identifier`, `mandator.organizationIdentifier` | `organizationIdentifier` of the certificate | identifier of the beneficiary (`(R: …)` of the `CN`) |
 | `user_identifier`, `serial_number`, `mandatee.id`, `mandatee.employeeId`, `mandator.serialNumber` | `serialNumber` of the certificate (the organization's NIF) | identifier of the beneficiary |
 | `mandator.id` (DID) | `did:elsi:` + `organizationIdentifier` | `did:elsi:` + identifier of the beneficiary |
 | `organization`, `name`, `mandator.organization` | `O` of the certificate | name registered in the contract form |
 | `country` | `C` of the certificate | country of the identifier of the beneficiary |
 | `given_name`, `family_name`, address, unit | from the certificate | none (a seal identifies no person, and none is made up) |
+| `common_name`, `commonName` | `CN` of the certificate | `CN` of the seal, as written (it includes the person of the `CN`) |
 | `eidas_cert` | the certificate | the seal, as issued to Alastria (evidence) |
 | `ceded_seal`, `certificate_holder` | absent | `true`, and the `organization_identifier`, `serial_number`, `organization` and `country` of Alastria |
 
@@ -179,6 +207,105 @@ cannot match a natural person's identifier (`IDC`, `PAS`, `PNO`, `TIN` or a bare
 The registration, TMF, Management (and hence the powers), the SSO session and the tokens all use
 the beneficiary. The holder appears only in `certificate_holder`. Relying parties must never use
 that claim, nor the subject of `eidas_cert`, to identify the user or its organization.
+
+### Canonical identifier of a ceded seal
+
+The identifier in `(R: …)` is the only source of the beneficiary's identity, so CertSec turns it
+into one **canonical** `organizationIdentifier` (`orgid.Canonical`) before anything else sees it.
+The registration, the contract form, the ID and access tokens, Management, TMF and the credential
+issuer all receive that value, and the DID and the TMF id are always derived from it:
+
+```
+organizationIdentifier = VATES-B90000006
+DID                    = did:elsi:VATES-B90000006
+TMF organization id    = urn:ngsi-ld:organization:did:elsi:VATES-B90000006
+```
+
+| Identifier in `(R: …)` | Canonical | Rule |
+| --- | --- | --- |
+| `VATES-B90000006`, `vates-b90000006`, `VATES-ESB90000006`, `VATES-B-90000006`, `ES:VAT-B90000006` | `VATES-B90000006` | |
+| `VATFR-12345678901`, `VATFR-FR12345678901` | `VATFR-FR12345678901` | a digit-first VAT number takes its country prefix |
+| `VATDE-123456789`, `vatde-DE123456789` | `VATDE-DE123456789` | VAT numbers are upper-cased |
+| `VATAT-U12345678`, `VATAT-ATU12345678` | `VATAT-U12345678` | a letter-first VAT number does not |
+| `VATGR-123456789`, `VATEL-123456789` | `VATEL-EL123456789` | Greece is `EL` in the EU VAT system |
+| `VATCH-CHE-123.456.789` | `VATCH-CHE123456789` | separators are removed; no known format: nothing else changes |
+| `VATBR-12345678000190` | `VATBR-BR12345678000190` | any country, any format |
+| `VATES-B9000000` | `VATES-B9000000` | a number that does not fit its national format is accepted as it is |
+| `NTRDE-HRB123456` | `NTRDE-HRB123456` | register numbers keep their case |
+| `NL:KVK-A12345678`, `nl:KVK-A12345678` | `NL:KVK-A12345678` | |
+| `NTRNL-12345678`, `NL:KVK-12345678`, `NTRNL-KVK-12345678`, `VATES-12345678Z` | rejected | no single `-` followed by a letter (DID signer) |
+| `B90000006`, `FR12345678901` | rejected | no ETSI prefix: scheme and country not stated |
+| `VATXX-…`, `NTREU-…`, `LEIXG-…` | rejected | not a country |
+| `NTRIT-MI/1234567`, `VATES-B 90000006` | rejected | `/`, spaces or other characters an identifier cannot have |
+
+The rules:
+
+- The scheme and the country come **only** from the ETSI prefix in `(R: …)`. The `C=ES` of the seal
+  is Alastria's and is never used, the number of the person is never used, and a bare identifier is
+  rejected instead of being given a prefix.
+- The country must be an ISO 3166-1 alpha-2 code of a country. VAT identifiers also accept the EU
+  VAT prefixes `EL` (Greece) and `XI` (Northern Ireland).
+- Any official number is accepted as the QTSP writes it: it is never validated against a national
+  format, so unusual international numbers are not rejected. Only what carries no information is
+  normalized: the case of the prefix and of VAT numbers, separators in VAT numbers, `GR` for
+  Greek VAT numbers (`EL`), the national scheme spelling of an ETSI type (`ES:VAT-`), and a
+  repeated country prefix in EU, `XI` and `GB` VAT numbers when it certainly is one (the rest fits
+  the national format and the whole does not: `VATFR-FR123456789` is kept, `FR` are its check
+  characters).
+- The identifier must have a single `-` followed by a letter (see the DID signer below). A VAT
+  number whose national part begins with a digit is written with its country prefix, as in VIES
+  (`VATFR-FR12345678901`): an official form of the same number, not a made-up letter. Spain keeps
+  the form of the existing registrations (`VATES-B90000006`), and a Spanish number that begins with
+  a digit is the NIF of a natural person, which is rejected. `NTR`, `PSD` and national scheme
+  numbers cannot get a letter without making one up, so those without one (`NTRNL-12345678`) are
+  rejected until the signer accepts them; Alastria can use the VAT number of the company instead.
+- `NTR`, `PSD` and national scheme numbers keep their case: the register defines them. They may
+  only have letters, digits and `.` after the `-`.
+- The result is deterministic and idempotent, and `orgid.NormalizeOrganizationIdentifier` (the
+  ordinary flow) leaves it unchanged. A company that registers with a ceded seal and later with a
+  seal in its own name is therefore the same organization.
+
+Ordinary and manually approved certificates are not affected: they keep using
+`NormalizeOrganizationIdentifier`.
+
+#### Downstream restrictions
+
+These components outside this repository restrict the identifier. A ceded seal makes them more
+likely to be hit, because its beneficiaries are typically foreign:
+
+- **DID signer** (`isbe-identity-did-signer`, `src/auth.py`, `check_organization_identifier`): it
+  rejects the `organization_identifier` of the token unless it has exactly one `-` and a **letter
+  right after it**, to keep personal NIFs (`VATES-12345678Z`) out. It has done so since December
+  2025; it went unnoticed while every organization was Spanish (`VATES-` + the NIF of a legal
+  person, which begins with a letter). Ceded seals guarantee that form: VAT numbers that begin with a
+  digit are written with their country prefix (`VATFR-FR12345678901`), and any other identifier
+  without a letter after a single `-` is rejected. Ordinary certificates are not checked: a foreign
+  company with its own certificate (`VATFR-12345678901`, `NTRNL-12345678`) can register but not
+  create its DID.
+- **TMF** (`isbetmf`): it adds or removes the `did:elsi:` and `urn:ngsi-ld:organization:` prefixes
+  and compares the rest exactly, so case matters. This is why the identifier must be canonical
+  before it reaches TMF (ISBECORE-421).
+- **Management** and the portal: they pass the value through, URL-encoded in Management but not in
+  the portal, where a `/` would break the URLs. Ceded seals therefore reject identifiers with `/`.
+
+#### Limitations (onboarding v2)
+
+The canonical form is enforced only for ceded seals. The global identification model is unchanged:
+
+- The ordinary flow keeps `NormalizeOrganizationIdentifier`. It accepts any 2-letter country, keeps
+  the case of the VAT number (`VATES-b1`), keeps the VAT number as the certificate writes it and
+  gives bare values the prefix `VAT` + the `C` of the certificate. A foreign company whose own
+  certificate has `VATFR-12345678901` would be a different organization from the same company
+  registered with a ceded seal (`VATFR-FR12345678901`), and could not use the DID signer.
+- `VATGR-` and `VATEL-` are both possible in ordinary certificates; ceded seals only accept `VATEL-`.
+- VAT numbers outside the EU, `XI` and `GB` are not validated, and a repeated country prefix is kept.
+- `NTR`, `PSD` and national scheme identifiers whose number begins with a digit (most registers)
+  cannot be used as they are: Alastria has to choose another identifier for the company.
+- Identifiers already stored are not migrated.
+
+Onboarding v2 should apply one canonicalization to every certificate, migrate the stored
+identifiers, and agree the format with the DID signer, TMF, Management and the credential issuer:
+the signer should check the ETSI prefix instead of the first character after the hyphen.
 
 ## Observability
 

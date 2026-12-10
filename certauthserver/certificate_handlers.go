@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/alastria/isbe-onboarding/contract"
+	"github.com/alastria/isbe-onboarding/internal/cededseal"
 	"github.com/alastria/isbe-onboarding/internal/errl"
 	"github.com/alastria/isbe-onboarding/internal/jpath"
 	"github.com/alastria/isbe-onboarding/internal/models"
@@ -646,14 +647,18 @@ func (s *CertAuthServer) verifyEmailCodeAndPresentContractForm(c *fiber.Ctx) err
 		formData.RepresentativeName = ""
 	}
 
-	// A ceded seal names neither the beneficiary organization nor a person: its common name is the
-	// identifier of the beneficiary. The user enters the name of the organization and of its
-	// representative; the identifier and the country come from the seal.
+	// A ceded seal does not name the beneficiary organization: its common name has the identifier
+	// of the beneficiary and the name of a person, which only prefills the representative. The
+	// user enters the name of the organization and confirms the representative; the identifier and
+	// the country come from the seal.
 	organizationNameEditable := false
 	if certData.CededSeal {
 		organizationNameEditable = true
 		formData.OrganizationName = ""
 		formData.RepresentativeName = ""
+		if b, err := cededseal.ParseCommonName(certData.Subject.CommonName); err == nil {
+			formData.RepresentativeName = b.RepresentativeName
+		}
 	}
 
 	// Render the certificate consent template

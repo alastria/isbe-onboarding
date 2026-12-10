@@ -369,11 +369,12 @@ func TestCededSeal(t *testing.T) {
 		approved string
 		want     string // org, country, organization of the subject and ceded seal; or rejection prefix
 	}{
-		{"ceded seal", testCert{orgID: sealHolder, cn: "VATFR-12345678901 onboarding ISBE", organization: "ALASTRIA", country: "ES"}, "", "org=VATFR-12345678901 country=FR o= ceded=true"},
-		{"ceded seal with a national scheme", testCert{orgID: sealHolder, cn: "NL:KVK-12345678", organization: "ALASTRIA", country: "ES"}, "", "org=NL:KVK-12345678 country=NL o= ceded=true"},
+		{"ceded seal", testCert{orgID: sealHolder, cn: "123456789 JEAN DUPONT (R: VATFR-12345678901)", organization: "ALASTRIA", country: "ES"}, "", "org=VATFR-FR12345678901 country=FR o= ceded=true"},
+		{"ceded seal with a national scheme", testCert{orgID: sealHolder, cn: "123456789 JAN DE VRIES (R: NL:KVK-A12345678)", organization: "ALASTRIA", country: "ES"}, "", "org=NL:KVK-A12345678 country=NL o= ceded=true"},
+		{"ceded seal without a letter after the hyphen", testCert{orgID: sealHolder, cn: "123456789 JAN DE VRIES (R: NTRNL-12345678)", organization: "ALASTRIA", country: "ES"}, "", "rejected: "},
 		{"own seal of the holder", testCert{orgID: sealHolder, cn: "ALASTRIA", organization: "ALASTRIA", country: "ES"}, "", "rejected: "},
-		{"seal ceded to the holder", testCert{orgID: sealHolder, cn: sealHolder + " onboarding ISBE", organization: "ALASTRIA", country: "ES"}, "", "rejected: "},
-		{"seal with a LEI", testCert{orgID: sealHolder, cn: "LEIXG-5493001KJTIIGC8Y1R12", organization: "ALASTRIA", country: "ES"}, "", "rejected: "},
+		{"seal ceded to the holder", testCert{orgID: sealHolder, cn: "1 ANA LOPEZ (R: " + sealHolder + ")", organization: "ALASTRIA", country: "ES"}, "", "rejected: "},
+		{"seal with a LEI", testCert{orgID: sealHolder, cn: "1 ANA LOPEZ (R: LEIXG-5493001KJTIIGC8Y1R12)", organization: "ALASTRIA", country: "ES"}, "", "rejected: "},
 		// Not ceded seals: the usual flow
 		{"representative of the holder", testCert{orgID: sealHolder, cn: "ANA LOPEZ", givenName: "ANA", surname: "LOPEZ", organization: "ALASTRIA", country: "ES"}, "", "org=VATES-G87936159 country=ES o=ALASTRIA ceded=false"},
 		{"seal of another organization", testCert{orgID: "VATES-B00000000", cn: "VATFR-12345678901"}, "", "org=VATES-B00000000 country=NL o=Test Organization ceded=false"},

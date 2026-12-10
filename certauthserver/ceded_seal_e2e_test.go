@@ -397,11 +397,11 @@ func TestCededSealsOfTwoOrganizations(t *testing.T) {
 	ca := newSimulatedCA(t)
 	orgs := []organization{
 		{sealBeneficiary, "ACME SARL", "jean@acme.example", "FR"},
-		{"NTRNL-12345678", "Tulip BV", "anna@tulip.example", "NL"},
+		{"VATNL-NL123456789B01", "Tulip BV", "anna@tulip.example", "NL"},
 	}
 	cookies := map[string]*http.Cookie{}
 	for _, o := range orgs {
-		header, seal := ca.cededSeal(t, o.id+" onboarding ISBE")
+		header, seal := ca.cededSeal(t, sealCN(o.id))
 		if !strings.Contains(seal.Subject.String(), "SERIALNUMBER=G87936159") {
 			t.Fatalf("the simulated seal is not issued to the holder: %s", seal.Subject)
 		}
@@ -416,7 +416,7 @@ func TestCededSealsOfTwoOrganizations(t *testing.T) {
 			t.Fatalf("%s: not accepted as a ceded eIDAS seal: %+v", o.id, accepted)
 		}
 		if h := accepted.Holder; h == nil || h.OrganizationIdentifier != sealHolder || h.SerialNumber != "G87936159" ||
-			h.Organization != "ASOCIACION CONSORCIO RED ALASTRIA" || h.CommonName != o.id+" onboarding ISBE" || h.StreetAddress != "Calle de Alastria 1" {
+			h.Organization != "ASOCIACION CONSORCIO RED ALASTRIA" || h.CommonName != sealCN(o.id) || h.StreetAddress != "Calle de Alastria 1" {
 			t.Fatalf("%s: subject of the holder not kept as it is: %+v", o.id, h)
 		}
 
@@ -428,7 +428,7 @@ func TestCededSealsOfTwoOrganizations(t *testing.T) {
 		checkCededSealTokens(t, o, seal, id, at)
 
 		// 3. A renewed seal (new key and serial number, same beneficiary): same identity
-		renewedHeader, renewed := ca.cededSeal(t, o.id+" onboarding ISBE")
+		renewedHeader, renewed := ca.cededSeal(t, sealCN(o.id))
 		if renewed.SerialNumber.Cmp(seal.SerialNumber) == 0 {
 			t.Fatalf("the renewed seal is the same certificate")
 		}
@@ -532,15 +532,37 @@ func TestSimulatedSealCommonNames(t *testing.T) {
 		cn   string
 		want string // organization accepted; empty: rejected as not authorized
 	}{
-		{"VATFR-12345678901 onboarding ISBE", "VATFR-12345678901"},
-		{"VATFR-12345678901", "VATFR-12345678901"},
-		{"NTRDE-HRB123456 onboarding ISBE", "NTRDE-HRB123456"},
-		{"NL:KVK-12345678 onboarding ISBE", "NL:KVK-12345678"},
+		{sealCN("VATFR-12345678901"), "VATFR-FR12345678901"},
+		{"12345678Z JUAN GARCIA LOPEZ (R: VATES-B90000006)", "VATES-B90000006"},
+		{"VATFR-12345678901", ""},                 // the identifier alone, without the representative
+		{"VATFR-12345678901 onboarding ISBE", ""}, // the former format
+		{sealCN("NTRDE-HRB123456"), "NTRDE-HRB123456"},
+		{sealCN("NL:KVK-A12345678"), "NL:KVK-A12345678"},
+		{sealCN("NTRGB-ISBELAB0001"), "NTRGB-ISBELAB0001"},
 		{"TEST S.L.", ""},                         // the name, as in the DigitelTS sample
 		{"ASOCIACION CONSORCIO RED ALASTRIA", ""}, // an own seal of Alastria
-		{sealHolder + " onboarding ISBE", ""},     // ceded to Alastria
-		{"12345678901 onboarding ISBE", ""},       // no country
-		{"FR12345678901 onboarding ISBE", ""},     // EU VAT number without the ETSI prefix (open question)
+		{sealCN(sealHolder), ""},                  // ceded to Alastria
+		{sealCN("12345678901"), ""},               // no country
+		{sealCN("FR12345678901"), ""},             // VAT number without the ETSI prefix: scheme not stated
+		{sealCN("B90000006"), ""},                 // bare NIF: the C=ES of the seal is the holder's, not used
+		// The same organization in other spellings gets its canonical identifier (ISBECORE-421)
+		{sealCN("VATFR-FR12345678901"), "VATFR-FR12345678901"},
+		{sealCN("vatde-de123456789"), "VATDE-DE123456789"},
+		{sealCN("VATES-ESB90000006"), "VATES-B90000006"},
+		{sealCN("ES:VAT-B90000006"), "VATES-B90000006"},
+		{sealCN("VATGR-123456789"), "VATEL-EL123456789"},
+		// International numbers are accepted as written, with a letter after the hyphen
+		{sealCN("VATCH-CHE-123.456.789"), "VATCH-CHE123456789"},
+		{sealCN("VATBR-12345678000190"), "VATBR-BR12345678000190"},
+		{sealCN("VATES-B9000000"), "VATES-B9000000"},
+		// Rejected instead of guessed
+		{sealCN("VATXX-123456789"), ""}, // not a country
+		{sealCN("NTREU-12345678"), ""},  // not a country
+		// No letter right after a single hyphen: the DID signer would reject it
+		{sealCN("NTRNL-12345678"), ""},
+		{sealCN("NL:KVK-12345678"), ""},
+		{sealCN("NTRNL-KVK-12345678"), ""},
+		{sealCN("VATES-12345678Z"), ""}, // NIF of a natural person
 	}
 	for _, tc := range cases {
 		t.Run(tc.cn, func(t *testing.T) {

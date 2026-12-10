@@ -12,8 +12,11 @@ import (
 
 const (
 	sealHolder      = "VATES-G87936159"
-	sealBeneficiary = "VATFR-12345678901"
+	sealBeneficiary = "VATFR-FR12345678901"
 )
+
+// sealCN returns the CN of a seal ceded to the organization id, as DigitelTS writes it
+func sealCN(id string) string { return "123456789 JEAN DUPONT (R: " + id + ")" }
 
 // newCededSealData returns the certificate data of a seal of Alastria ceded to sealBeneficiary,
 // as CertSec hands it over: the organization of the CN, its country and no organization name.
@@ -21,7 +24,7 @@ func newCededSealData(t *testing.T) *models.CertificateData {
 	t.Helper()
 	cd := newCertData(t, sealBeneficiary, false)
 	cd.CededSeal = true
-	cd.Subject.CommonName = sealBeneficiary + " onboarding ISBE"
+	cd.Subject.CommonName = sealCN(sealBeneficiary)
 	cd.Subject.Organization = ""
 	cd.Subject.Country = "FR"
 	return cd
@@ -50,8 +53,8 @@ func TestCededSealValidatedAsEIDAS(t *testing.T) {
 	}
 }
 
-// The user enters the names of the organization and its representative; the identifier and the
-// country come from the seal.
+// The user enters the name of the organization and confirms its representative, prefilled with the
+// person of the CN; the identifier and the country come from the seal.
 func TestCededSealContractForm(t *testing.T) {
 	e := newTestEnv(t, types.PROFILE_ISBE_PRO, "")
 	cd := newCededSealData(t)
@@ -62,6 +65,7 @@ func TestCededSealContractForm(t *testing.T) {
 	for _, want := range []string{
 		`<input type="text" name="organization_name"`,
 		`<input type="text" name="representative_name"`,
+		`value="JEAN DUPONT"`,
 		`<span class="contract-readonly">` + sealBeneficiary + `</span>`,
 		`class="contract-readonly">Francia</span>`,
 	} {
@@ -69,7 +73,7 @@ func TestCededSealContractForm(t *testing.T) {
 			t.Fatalf("form without %q", want)
 		}
 	}
-	for _, notWant := range []string{`name="organization_name" value=""`, `onboarding ISBE`, `<input type="hidden" name="organization_name"`} {
+	for _, notWant := range []string{`name="organization_name" value=""`, `(R:`, `123456789 JEAN`, `<input type="hidden" name="organization_name"`} {
 		if strings.Contains(body, notWant) {
 			t.Fatalf("form with %q", notWant)
 		}
