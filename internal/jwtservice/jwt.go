@@ -153,6 +153,8 @@ func (s *JWTService) GenerateIDTokenForCert(authProcess *models.AuthProcess, cer
 	// Add signed annex information
 	claims["power"] = authProcess.Powers
 
+	addCertificateHolderClaims(claims, certData)
+
 	// Create token
 	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 
@@ -244,6 +246,31 @@ func (s *JWTService) GenerateIDTokenForCredential(authProcess *models.AuthProces
 	)
 
 	return tokenString, nil
+}
+
+// addCertificateHolderClaims makes explicit that a ceded seal authenticates its beneficiary and not
+// the organization written in the certificate (eidas_cert). The identity claims (sub,
+// organization_identifier, user_identifier, serial_number, organization, ...) are always the
+// beneficiary's; the holder of the seal (Alastria) is only given in certificate_holder, as evidence,
+// and must never be used to identify the user or its organization.
+func addCertificateHolderClaims(claims jwt.MapClaims, certData *models.CertificateData) {
+	if !certData.CededSeal || certData.Holder == nil {
+		return
+	}
+	holder := map[string]any{
+		"organization_identifier": certData.Holder.OrganizationIdentifier,
+	}
+	if certData.Holder.Organization != "" {
+		holder["organization"] = certData.Holder.Organization
+	}
+	if certData.Holder.SerialNumber != "" {
+		holder["serial_number"] = certData.Holder.SerialNumber
+	}
+	if certData.Holder.Country != "" {
+		holder["country"] = certData.Holder.Country
+	}
+	claims["ceded_seal"] = true
+	claims["certificate_holder"] = holder
 }
 
 // generateELSIClaims generates custom elsi_ claims for ETSI standardized fields

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/alastria/isbe-onboarding/contract"
+	"github.com/alastria/isbe-onboarding/internal/cededseal"
 	"github.com/alastria/isbe-onboarding/internal/errl"
 	"github.com/alastria/isbe-onboarding/internal/jpath"
 	"github.com/alastria/isbe-onboarding/internal/models"
@@ -282,6 +283,9 @@ func (s *CertAuthServer) pageRequestEmail(c *fiber.Ctx) error {
 
 		// Bypass email validation and return directly to caller
 		slog.Debug("bypass email validation", "code", authProcess.Code, "redirect_uri", authProcess.RedirectURI)
+
+		// A ceded seal does not carry the name of its beneficiary: the tokens get the registered one
+		certData = certData.WithRegisteredOrganization(formData.OrganizationName)
 
 		// Store email of the user in the authProcess struct
 		if !authProcess.CompleteCertificateFlow(attempt, certData, email, powers) {
@@ -643,6 +647,20 @@ func (s *CertAuthServer) verifyEmailCodeAndPresentContractForm(c *fiber.Ctx) err
 		formData.RepresentativeName = ""
 	}
 
+	// A ceded seal does not name the beneficiary organization: its common name has the identifier
+	// of the beneficiary and the name of a person, which only prefills the representative. The
+	// user enters the name of the organization and confirms the representative; the identifier and
+	// the country come from the seal.
+	organizationNameEditable := false
+	if certData.CededSeal {
+		organizationNameEditable = true
+		formData.OrganizationName = ""
+		formData.RepresentativeName = ""
+		if b, err := cededseal.ParseCommonName(certData.Subject.CommonName); err == nil {
+			formData.RepresentativeName = b.RepresentativeName
+		}
+	}
+
 	// Render the certificate consent template
 	templateName := "contract_form"
 	postAction := presentContractForAcceptanceEndpoint
@@ -660,6 +678,7 @@ func (s *CertAuthServer) verifyEmailCodeAndPresentContractForm(c *fiber.Ctx) err
 		"countryName": s.countryName(formData.OrganizationCountry),
 
 		"representativeNameEditable": representativeNameEditable,
+		"organizationNameEditable":   organizationNameEditable,
 	})
 }
 
@@ -765,6 +784,9 @@ func (s *CertAuthServer) pagePresentContractForAcceptance(c *fiber.Ctx) error {
 
 	// The organization identifier always comes from the certificate, never from the form
 	formData.OrganizationNif = certData.OrganizationID
+	if err := checkCededSealForm(certData, &formData); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
 
 	// Render the contract acceptance template
 	templateName := "contract_print"
@@ -781,6 +803,21 @@ func (s *CertAuthServer) pagePresentContractForAcceptance(c *fiber.Ctx) error {
 		"countryName": s.countryName(formData.OrganizationCountry),
 	})
 
+}
+
+// checkCededSealForm completes the form of a ceded seal: the country always comes from the
+// identifier of the beneficiary in the seal, never from the form, and the name of the organization,
+// which the seal does not have, must be entered.
+func checkCededSealForm(certData *models.CertificateData, formData *models.ContractForm) error {
+	if !certData.CededSeal {
+		return nil
+	}
+	formData.OrganizationCountry = certData.Subject.Country
+	formData.OrganizationName = strings.TrimSpace(formData.OrganizationName)
+	if formData.OrganizationName == "" {
+		return errl.Errorf("Missing organization name")
+	}
+	return nil
 }
 
 // countryName returns the real country name (EU/EEA only) fromn the two-letter country code
@@ -900,6 +937,9 @@ func (s *CertAuthServer) handleContractAccepted(c *fiber.Ctx) error {
 	// Normalise it: values with an ETSI semantic prefix (VATES-, NTRNL-, ...) are kept as they come
 	// in the certificate, and bare national IDs get the prefix 'VATXX-'.
 	formData.OrganizationNif = orgid.NormalizeOrganizationIdentifier(certData.OrganizationID, certData.Subject.Country)
+	if err := checkCededSealForm(certData, &formData); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
 
 	// Check that we have the name and email of the representative
 	formData.RepresentativeName = strings.TrimSpace(formData.RepresentativeName)
@@ -956,6 +996,10 @@ func (s *CertAuthServer) handleContractAccepted(c *fiber.Ctx) error {
 			"error": "the registration could not be completed, please try again later",
 		})
 	}
+
+	// A ceded seal does not carry the name of its beneficiary: from now on (SSO session and tokens)
+	// it is the registered one
+	certData = certData.WithRegisteredOrganization(formData.OrganizationName)
 
 	// Register in the TMF server the new Organization
 	request := tmfservice.RegistrationRequest{

@@ -75,6 +75,7 @@ func New(adminPassword string, cfg Config) (*Server, error) {
 		CertificateBackEndpoint: certauth.CertificateBackEndpoint,
 		CertSecURL:              cfg.CertAuthConfig.CertSecURL,
 		CertSecPort:             cfg.CertAuthConfig.CertSecPort,
+		CededSeal:               cfg.CededSeal,
 	}
 	certsecServer, err := certsec.New(db, authprocCache, ssoCache, newCertSecConfig)
 	if err != nil {

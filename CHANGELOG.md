@@ -19,6 +19,31 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
   introducen, y permiten emitir `user_identifier` y el nombre del representante en los tokens. Un
   valor distinto del que trae el certificado rechaza la aprobación, y cambiarlos invalida los procesos
   y sesiones SSO que usaban los anteriores.
+- Sellos de Alastria cedidos (ISBECORE-568): un sello cualificado de Alastria cuyo CN sigue el
+  formato de los certificados de representante, `<número> <NOMBRE> (R: <identificador>)`, registra a
+  la organización de `(R: …)` (`VATFR-FR…`, `NTRDE-HRB…`) y no a Alastria. La persona del CN es
+  informativa: su nombre rellena el representante del formulario, que pide además el nombre de la
+  organización. Activo por defecto en `local` e `isbe-dev`; se configura con `CEDED_SEAL_HOLDER_ORG_ID` y
+  `CEDED_SEAL_POLICY_OIDS` (ver README).
+  Ningún atributo de Alastria identifica al beneficiario:
+  - `user_identifier`, `serial_number`, `mandatee.id` y `mandatee.employeeId` llevan el identificador
+    del beneficiario, no el NIF de Alastria.
+  - `organization` y `name` llevan el nombre registrado.
+  - El sujeto del sello se conserva sin cambios como evidencia, y los tokens lo indican con
+    `ceded_seal` y `certificate_holder`.
+  - El formulario no rellena la dirección de Alastria.
+- Identificador canónico de los sellos cedidos (ISBECORE-568, ISBECORE-421): el identificador de
+  `(R: …)` se convierte en una única forma canónica (`orgid.Canonical`) antes de llegar al registro, el
+  contrato, los tokens, Management, TMF y el Issuer. Se acepta cualquier número oficial tal como lo
+  escriba el prestador, sin validarlo contra un formato nacional, y las distintas formas de escribir
+  una misma organización (`vates-ESB90000006`, `ES:VAT-B90000006`, `VATFR-12345678901`,
+  `VATFR-FR12345678901`) dan el mismo identificador, DID y organización de TMF. El identificador lleva
+  siempre un único guion seguido de una letra, como exige el firmante de DID
+  (`isbe-identity-did-signer`): los números de IVA que empiezan por dígito se escriben con su prefijo
+  de país (`VATFR-FR12345678901`), y los demás identificadores sin letra tras el guion
+  (`NTRNL-12345678`) se rechazan. Solo se rechaza además lo que obligaría a adivinar: identificadores
+  sin prefijo ETSI o con un país inexistente. Los certificados ordinarios y los aprobados manualmente
+  no cambian.
 
 ### Cambiado
 
