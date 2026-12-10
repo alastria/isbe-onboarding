@@ -351,19 +351,18 @@
 </div>
 <script>
     $(document).ready(function () {
+        // The contract is accepted once (ISBECORE-633): the button is disabled before the form is
+        // sent, so a second click or Enter does not send it again
         $('#generate-button').on('click', function (e) {
             e.preventDefault();
-            debugger;
+            $(this).addClass('loading disabled').prop('disabled', true);
+            document.forms["contract_form"].submit();
+        });
 
-            var contract_form = document.forms["contract_form"];
-            var part = contract_form.elements["participant_name"];
-
-            const data = new FormData(contract_form);
-            for (const pair of data.entries()) {
-                console.log(pair[0], pair[1]);
-            }
-
-            contract_form.submit();
+        // Whenever the page is shown again (back button, reload), the button can be used again:
+        // Firefox also restores its disabled state outside the browser cache
+        window.addEventListener('pageshow', function () {
+            $('#generate-button').removeClass('loading disabled').prop('disabled', false);
         });
 
         $('#back-button').on('click', function (e) {
