@@ -106,6 +106,9 @@ type CertAuthServer struct {
 	// The TSA service
 	tsaService *tsaservice.TSAService
 
+	// generateContract generates the PDF of a contract; nil means contract.Generate. Tests replace it.
+	generateContract func(form *models.ContractForm, profile types.Profile, certURL string, isEnglish bool) ([]byte, error)
+
 	// The email service
 	emailService *email.Service
 

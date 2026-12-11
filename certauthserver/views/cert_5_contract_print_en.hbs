@@ -332,6 +332,14 @@
             <h2><strong>ACCEPTANCE AND SIGNATURE</strong></h2>
 
             <div class="ui segment">
+                <p>Before accepting, you can review the contract as a PDF. It is the same document that
+                    will be timestamped and archived when you accept it.</p>
+                <button id="preview-button" type="submit" form="contract_preview_form" class="ui large circular basic button">
+                    <i class="file pdf outline icon"></i> View contract PDF
+                </button>
+            </div>
+
+            <div class="ui segment">
                 <p>Accept and sign the contract</p>
                 <div class="ui two spaced buttons">
                     <button id="generate-button" class="ui large black circular button">
@@ -346,6 +354,11 @@
         </div>
         {{end}}
 
+    </form>
+
+    <!-- The PDF of the reviewed contract opens in a new tab (ISBEMAIN-115) -->
+    <form id="contract_preview_form" method="POST" action="{{ .previewAction }}" target="_blank" rel="noopener">
+        <input type="hidden" name="auth_code" value="{{ .authCode }}">
     </form>
 
 </div>
