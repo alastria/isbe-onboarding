@@ -1,5 +1,10 @@
 package models
 
+import (
+	"reflect"
+	"strings"
+)
+
 type ContractForm struct {
 	TodayDay               int    `form:"today_day" json:"today_day"`
 	TodayMonth             int    `form:"today_month" json:"today_month"`
@@ -25,4 +30,17 @@ type ContractForm struct {
 	ContractCheckBase      string `form:"contract_base" json:"contract_base"`
 	ContractCheckBasic     string `form:"contract_basic" json:"contract_basic"`
 	ContractCheckDeveloper string `form:"contract_developer" json:"contract_developer"`
+}
+
+// Detached returns a copy of the form that shares no memory with the request it was parsed from.
+// Fiber parses a form into strings that point to the buffer of the request, which it reuses for
+// other requests: a form kept after its request (see ReviewedContract) must be detached first.
+func (f ContractForm) Detached() ContractForm {
+	v := reflect.ValueOf(&f).Elem()
+	for i := range v.NumField() {
+		if field := v.Field(i); field.Kind() == reflect.String {
+			field.SetString(strings.Clone(field.String()))
+		}
+	}
+	return f
 }

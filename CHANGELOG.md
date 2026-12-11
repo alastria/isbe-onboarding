@@ -19,8 +19,20 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
   introducen, y permiten emitir `user_identifier` y el nombre del representante en los tokens. Un
   valor distinto del que trae el certificado rechaza la aprobación, y cambiarlos invalida los procesos
   y sesiones SSO que usaban los anteriores.
+- Vista previa del contrato en PDF antes de firmar (ISBEMAIN-115): el paso de revisión tiene el botón
+  «Ver PDF del contrato», que abre en otra pestaña, sin caché, el PDF del contrato marco y de los
+  anexos elegidos (`POST /contract-preview`). Exige el certificado aceptado, el email verificado y el
+  contrato revisado. El PDF se genera una vez y se guarda solo en memoria, en el proceso de
+  autenticación, hasta que se acepta o caduca.
 
 ### Cambiado
+
+- Al aceptar el contrato se sella, se archiva y se envía el mismo PDF de la vista previa, generado a
+  partir de los datos revisados que guarda el servidor. Si los datos enviados no son los revisados
+  (por ejemplo, el contrato se revisó después con otros datos en otra pestaña), la aceptación se
+  rechaza con 409 y se muestra de nuevo el contrato revisado.
+- La generación del PDF con WeasyPrint tiene un tiempo máximo de 30 s y un límite de 4 generaciones
+  simultáneas.
 
 - **Cambio incompatible:** el certificado de cliente se lee solo de la cabecera
   `tls-client-certificate`. Ya no se lee `X-Amzn-Mtls-Clientcert`: un despliegue cuyo proxy solo
