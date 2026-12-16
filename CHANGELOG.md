@@ -16,6 +16,10 @@ Corrección de seguridad (ISBECORE-664): autorización mediante certificados.
   `CERTSEC_ADMIN_CERT_SHA256` (separadas por comas). Los atributos del certificado y su emisor ya no
   dan acceso, ni tampoco una aprobación en `approved_certificates`. Sin la variable nadie puede
   administrar, y una huella mal escrita impide arrancar.
+- **Sin excepciones a la validación de certificados (ISBECORE-664).** Ningún identificador de
+  organización queda exento de la validación eIDAS en `isbe-pro`, del flujo de organización ya
+  registrada ni de la unicidad de su registro. Un certificado de pruebas debe aprobarse en
+  `approved_certificates`.
 
 ### Seguridad
 
@@ -30,7 +34,10 @@ Corrección de seguridad (ISBECORE-664): autorización mediante certificados.
 1. Antes de desplegar, definir en cada entorno `CERTSEC_ADMIN_CERT_SHA256` con las huellas de los
    administradores (ver «CertSec administration» en el README). Para revocar a un administrador,
    quitar su huella y reiniciar.
-2. Si el entorno viene de una versión anterior a la 1.1.0, aplicar también los requisitos de
+2. Si en producción se usaba un certificado de pruebas sin validación eIDAS, aprobar en su lugar un
+   certificado de pruebas en `approved_certificates` (ver «Manually approved certificates» en el
+   README) y retirarlo al terminar.
+3. Si el entorno viene de una versión anterior a la 1.1.0, aplicar también los requisitos de
    despliegue de la 1.1.0.
 
 ## [1.1.0]
