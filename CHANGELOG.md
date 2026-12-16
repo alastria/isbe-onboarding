@@ -37,8 +37,6 @@ Corrección de seguridad (ISBECORE-664): autorización mediante certificados.
 2. Si en producción se usaba un certificado de pruebas sin validación eIDAS, aprobar en su lugar un
    certificado de pruebas en `approved_certificates` (ver «Manually approved certificates» en el
    README) y retirarlo al terminar.
-3. Si el entorno viene de una versión anterior a la 1.1.0, aplicar también los requisitos de
-   despliegue de la 1.1.0.
 
 ## [1.1.0]
 
