@@ -54,6 +54,10 @@ type Config struct {
 	// The URL of the CertAuth server, used to redirect the user back to the CertAuth server
 	CertAuthURL             string
 	CertificateBackEndpoint string
+
+	// The SHA-256 fingerprints (hex of the DER certificate) of the only client certificates
+	// allowed to use the administration pages. Empty: nobody can use them.
+	AdminCertificateSHA256 []string
 }
 
 // CertSecServer represents the CertSec certificate authentication server
@@ -88,6 +92,9 @@ type CertSecServer struct {
 
 	// The TMF client
 	tmfClient *tmfservice.TMFService
+
+	// The fingerprints of the administrator certificates, normalized
+	adminFingerprints []string
 }
 
 //go:embed views/*
@@ -104,6 +111,16 @@ func New(
 	authprocCache *cache.GenericCache[string, *models.AuthProcess],
 	ssoCache *cache.GenericCache[string, *models.SSOSession],
 	cfg *Config) (*CertSecServer, error) {
+
+	adminFingerprints, err := normalizeFingerprints(cfg.AdminCertificateSHA256)
+	if err != nil {
+		return nil, errl.Errorf("administrator certificates: %w", err)
+	}
+	if len(adminFingerprints) == 0 {
+		slog.Warn("CertSec administration disabled: no administrator certificate configured")
+	} else {
+		slog.Info("CertSec administrator certificates configured", "count", len(adminFingerprints))
+	}
 
 	// The engine to display the HTML screens to the users
 	htmlrender, err := html.NewRendererFiber(cfg.Profile == types.PROFILE_LOCAL, viewsfs, templateDirectory, templateExtension)
@@ -143,6 +160,7 @@ func New(
 		CertSecPort:             cfg.CertSecPort,
 		htmlRender:              htmlrender,
 		tmfClient:               tmfClient,
+		adminFingerprints:       adminFingerprints,
 	}
 
 	s.app.Get("/health", func(c *fiber.Ctx) error {
@@ -379,39 +397,45 @@ func (s *CertSecServer) contractDocument(c *fiber.Ctx, adminSubject *x509util.EL
 
 }
 
-var adminIssuerOrganizationIdentifiers = []string{
-	"VATES-G87936159", // Alastria
-	"VATES-11111111K", // Fake ISBE Foundation
+// certificateFingerprint returns the SHA-256 fingerprint of the DER certificate, in lowercase hex.
+func certificateFingerprint(cert *x509.Certificate) string {
+	return fmt.Sprintf("%x", sha256.Sum256(cert.Raw))
 }
 
-var adminSubjectSerialNumbers = []string{
-	"IDCES-21442837Y",
-	"A12345678",
+// normalizeFingerprints validates SHA-256 fingerprints written as hex, in any case and with or
+// without colons, and returns them in lowercase hex without colons. Empty entries are ignored.
+func normalizeFingerprints(fingerprints []string) ([]string, error) {
+	var out []string
+	for _, f := range fingerprints {
+		n := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(f), ":", ""))
+		if n == "" {
+			continue
+		}
+		if len(n) != 2*sha256.Size || strings.Trim(n, "0123456789abcdef") != "" {
+			return nil, errl.Errorf("invalid SHA-256 fingerprint %q", f)
+		}
+		out = append(out, n)
+	}
+	return out, nil
 }
 
-// isAdmin checks if the certificate is issued by any organization which is an authorized issuer.
-// It additionally checks for a specific user.
-func isAdmin(issuer *x509util.ELSIName, subject *x509util.ELSIName) bool {
-	return slices.Contains(adminIssuerOrganizationIdentifiers, issuer.OrganizationIdentifier) || slices.Contains(adminSubjectSerialNumbers, subject.SerialNumber)
-}
-
+// checkAdminAuthentication allows the administration pages only to the client certificates whose
+// fingerprint is configured. The certificate attributes and its issuer do not grant access: anybody
+// can create a certificate with any of them, and they are not validated here.
 func (s *CertSecServer) checkAdminAuthentication(c *fiber.Ctx) (*x509util.ELSIName, error) {
 
-	_, issuer, subject, _, err := s.retrieveCertificate(c)
+	cert, _, subject, _, err := s.retrieveCertificate(c)
 	if err != nil {
 		return nil, errl.Errorf("retrieving certificate: %w", err)
 	}
 
-	// As in the authentication flow, both organizationIdentifier and serialNumber cannot be empty
-	if subject.OrganizationIdentifier == "" && subject.SerialNumber == "" {
-		return nil, errl.Errorf("retrieving certificate: Both organizationIdentifier and serialNumber are empty")
+	fingerprint := certificateFingerprint(cert)
+	if !slices.Contains(s.adminFingerprints, fingerprint) {
+		slog.Warn("CertSec administration denied", "certificate_sha256", fingerprint, "method", c.Method(), "path", c.Path())
+		return nil, errl.Errorf("Certificate %s is not authorized for administration", fingerprint)
 	}
 
-	// Check for admin
-	if !isAdmin(issuer, subject) {
-		return nil, errl.Errorf("Certificate serial number '%s' or issuer.organizationIdentifier '%s' is invalid", subject.SerialNumber, issuer.OrganizationIdentifier)
-	}
-
+	slog.Info("CertSec administration access", "certificate_sha256", fingerprint, "method", c.Method(), "path", c.Path())
 	return subject, nil
 }
 
@@ -558,7 +582,7 @@ func (s *CertSecServer) handleCertificateAuth(c *fiber.Ctx) error {
 	}
 
 	// Look up the approved_certificates whitelist. A failure of the lookup rejects the certificate.
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256(cert.Raw))
+	fingerprint := certificateFingerprint(cert)
 	approved, err := s.db.GetApprovedCertificate(fingerprint)
 	if err != nil {
 		return sendBackError(errl.Errorf("checking approved certificate: %w", err))

@@ -55,6 +55,10 @@ type Config struct {
 	TMFServerURL   string
 	CertAuthConfig *certauth.ConfigCertAuth
 	PredefinedRPs  []PredefinedRP
+
+	// The SHA-256 fingerprints of the client certificates allowed to use the CertSec
+	// administration pages, from CERTSEC_ADMIN_CERT_SHA256. Empty: nobody.
+	CertSecAdminCertSHA256 []string
 }
 
 type PredefinedRP struct {
@@ -376,6 +380,12 @@ func LoadConfig() (*Config, string, error) {
 	// Check for override of the CertSec server URL and port
 	cfg.CertAuthConfig.CertSecURL = GetStringEnvOrDefault("CERTSEC_URL", cfg.CertAuthConfig.CertSecURL)
 	cfg.CertAuthConfig.CertSecPort = GetStringEnvOrDefault("CERTSEC_PORT", cfg.CertAuthConfig.CertSecPort)
+
+	// The administrators of CertSec, by the SHA-256 fingerprint of their client certificate,
+	// comma separated. There is no default in any profile.
+	if admins := GetStringEnvOrDefault("CERTSEC_ADMIN_CERT_SHA256", ""); admins != "" {
+		cfg.CertSecAdminCertSHA256 = strings.Split(admins, ",")
+	}
 
 	// Check for override of the Onboard server URL and port
 	cfg.OnboardURL = GetStringEnvOrDefault("ONBOARD_URL", cfg.OnboardURL)
