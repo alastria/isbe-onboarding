@@ -127,6 +127,28 @@ func TestCreateRegistrationStoresVerifiedEvidence(t *testing.T) {
 	}
 }
 
+// A registration is never overwritten, whatever the organization.
+func TestRegistrationIsNotOverwritten(t *testing.T) {
+	for _, orgID := range []string{"VATES-B00000000", "VATES-12345678J"} {
+		t.Run(orgID, func(t *testing.T) {
+			d, _, tsa := newRegistrationEnv(t)
+			cert := testCertificateData()
+			cert.OrganizationID = orgID
+			form := &models.ContractForm{OrganizationNif: orgID}
+			if err := d.CreateRegistration(context.Background(), tsa, cert, "first@example.test", form, []byte("%PDF first")); err != nil {
+				t.Fatalf("first registration: %v", err)
+			}
+			if err := d.CreateRegistration(context.Background(), tsa, cert, "second@example.test", form, []byte("%PDF second")); err == nil {
+				t.Fatal("second registration accepted")
+			}
+			var email string
+			if err := d.db.QueryRow(`SELECT email FROM registrations WHERE organization_identifier = ?`, orgID).Scan(&email); err != nil || email != "first@example.test" {
+				t.Fatalf("email=%q err=%v", email, err)
+			}
+		})
+	}
+}
+
 func TestCreateRegistrationFailsClosed(t *testing.T) {
 	cases := map[string]func(*tsatest.Server){
 		"TSA unavailable": func(s *tsatest.Server) {
