@@ -367,7 +367,7 @@ To run the application locally with Docker:
 ### Setup and Run
 
 ```bash
-# 1. Create test certificates
+# 1. Create test certificates in certs/ (ignored by Git, never commit them)
 chmod +x create-test-cert.sh && ./create-test-cert.sh
 
 # 2. (macOS) Install CA certificate to avoid browser warnings

@@ -46,6 +46,8 @@ This creates:
 - Client certificate with all required fields (given name, surname, organization, etc.)
 - PKCS#12 bundle for browser import (`certs/client.p12` with password: `test`)
 
+The files are created in `certs/`, which is ignored by Git: they are local to your machine and must never be committed. The script does not overwrite existing keys; remove `certs/` first to recreate them.
+
 ### 2. Install CA Certificate (macOS)
 
 Install Caddy's local CA certificate to avoid browser warnings:
