@@ -3,6 +3,16 @@ set -e
 
 echo "🔐 Creating test client certificate for mTLS..."
 
+# The generated keys are local to each developer: certs/ is ignored by Git and must never be committed.
+# Never overwrite existing keys, which may be imported in a browser: remove certs/ first to recreate them.
+if [ -e certs/ca.key ] || [ -e certs/client.key ] || [ -e certs/client.p12 ]; then
+  echo "❌ certs/ already contains keys. Remove certs/ first to recreate them." >&2
+  exit 1
+fi
+
+# Keys are readable only by the current user
+umask 077
+
 # Create certs directory if it doesn't exist
 mkdir -p certs
 
@@ -60,5 +70,7 @@ echo "   1. Open browser settings > Certificates"
 echo "   2. Import certs/client.p12"
 echo "   3. Enter password: test"
 echo ""
-echo "🔄 Restart Caddy to use the new CA:"
-echo "   docker-compose restart caddy"
+echo "🔑 To use the CertSec administration pages locally with this certificate, add to .env:"
+echo "   CERTSEC_ADMIN_CERT_SHA256=$(openssl x509 -in certs/client.crt -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f')"
+echo ""
+echo "⚠️  certs/ is ignored by Git: never commit these files."

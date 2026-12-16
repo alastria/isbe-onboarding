@@ -88,6 +88,12 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	return newTestEnvWithAdmins(t)
+}
+
+// newTestEnvWithAdmins creates the environment with the given administrator fingerprints.
+func newTestEnvWithAdmins(t *testing.T, adminFingerprints ...string) *testEnv {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.db")
 	db, err := database.New(path, types.PROFILE_ISBE_PRO)
 	if err != nil {
@@ -106,6 +112,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		Profile:                 types.PROFILE_ISBE_PRO,
 		CertAuthURL:             "https://certauth.test",
 		CertificateBackEndpoint: "/certificate-back",
+		AdminCertificateSHA256:  adminFingerprints,
 	})
 	if err != nil {
 		t.Fatalf("creating CertSec: %v", err)
@@ -278,26 +285,86 @@ func TestOnlyTheStandardHeader(t *testing.T) {
 	}
 }
 
-func TestAdminPages(t *testing.T) {
-	e := newTestEnv(t)
-	approved, fp := testCert{serial: "IDCNL-1234"}.build(t)
-	e.approve(t, fp, adminIssuerOrganizationIdentifiers[0]) // even approved for the organization of the administrators
-	noIdentifiers, _ := testCert{issuerOrgID: adminIssuerOrganizationIdentifiers[0]}.build(t)
+// adminRequest calls an administration page with the certificate (none if empty) and returns the
+// response body.
+func (e *testEnv) adminRequest(t *testing.T, method, path, b64der string) string {
+	t.Helper()
+	req := httptest.NewRequest(method, path, nil)
+	if b64der != "" {
+		req.Header.Set(header, b64der)
+	}
+	resp, err := e.s.app.Test(req, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	return string(body)
+}
 
-	for cert, want := range map[string]string{
-		approved:      "is invalid",
-		noIdentifiers: "Both organizationIdentifier and serialNumber are empty",
-	} {
-		req := httptest.NewRequest("GET", "/admin/registrations", nil)
-		req.Header.Set(header, cert)
-		resp, err := e.s.app.Test(req, -1)
-		if err != nil {
-			t.Fatal(err)
+// Only the configured certificates can use the administration pages, whatever their attributes.
+func TestAdminPages(t *testing.T) {
+	admin, adminFP := testCert{}.build(t)
+	// The configuration accepts the fingerprint as openssl prints it: uppercase, with colons
+	var opensslFP []string
+	for i := 0; i < len(adminFP); i += 2 {
+		opensslFP = append(opensslFP, strings.ToUpper(adminFP[i:i+2]))
+	}
+	other, otherFP := testCert{}.build(t)
+	e := newTestEnvWithAdmins(t, " "+strings.Join(opensslFP, ":")+" ", "")
+
+	// Attributes and issuers that granted administration before, on a certificate anybody can create
+	oldAdminSerial, _ := testCert{serial: "A12345678"}.build(t)
+	oldAdminIssuer, _ := testCert{issuerOrgID: "VATES-11111111K", orgID: "VATES-B00000000"}.build(t)
+	approved, approvedFP := testCert{orgID: "NTRNL-12345678"}.build(t)
+	e.approve(t, approvedFP, "NTRNL-12345678")
+	expired, _ := testCert{notBefore: time.Now().Add(-48 * time.Hour), notAfter: time.Now().Add(-time.Hour)}.build(t)
+
+	const denied = "is not authorized for administration"
+	cases := []struct {
+		name, method, path, cert, want string
+	}{
+		{"configured certificate", "GET", "/admin/registrations", admin, "CertAuth: Registrations"},
+		{"configured certificate, default page", "GET", "/admin", admin, "CertAuth: Registrations"},
+		{"another certificate", "GET", "/admin/registrations", other, otherFP + " " + denied},
+		{"another certificate changing relying parties", "POST", "/admin/relyingparties", other, denied},
+		{"former administrator serialNumber", "GET", "/admin/registrations", oldAdminSerial, denied},
+		{"former administrator issuer", "GET", "/admin/organizations", oldAdminIssuer, denied},
+		{"approved in the whitelist", "GET", "/admin/registrations", approved, denied},
+		{"expired", "GET", "/admin/registrations", expired, "expired"},
+		{"no certificate", "GET", "/admin/registrations", "", "No certificate provided"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := e.adminRequest(t, tc.method, tc.path, tc.cert)
+			if !strings.Contains(body, tc.want) {
+				t.Fatalf("want %q: %s", tc.want, body)
+			}
+			if tc.cert != admin && strings.Contains(body, "CertAuth: Registrations") {
+				t.Fatalf("administration page shown")
+			}
+		})
+	}
+}
+
+// Without administrator certificates configured nobody can use the administration pages.
+func TestAdminPagesDisabledByDefault(t *testing.T) {
+	e := newTestEnv(t)
+	cert, fp := testCert{serial: "A12345678"}.build(t)
+	if body := e.adminRequest(t, "GET", "/admin/registrations", cert); !strings.Contains(body, fp+" is not authorized for administration") {
+		t.Fatalf("got: %s", body)
+	}
+}
+
+func TestInvalidAdminFingerprints(t *testing.T) {
+	valid := strings.Repeat("ab", 32)
+	for _, f := range []string{"abc", valid + "00", strings.Repeat("zz", 32), "A12345678"} {
+		if _, err := normalizeFingerprints([]string{valid, f}); err == nil {
+			t.Fatalf("%q accepted", f)
 		}
-		body, _ := io.ReadAll(resp.Body)
-		if !strings.Contains(string(body), want) {
-			t.Fatalf("admin pages: want %q: %s", want, body)
-		}
+	}
+	got, err := normalizeFingerprints([]string{" " + strings.ToUpper(valid) + " ", "", valid})
+	if err != nil || len(got) != 2 || got[0] != valid || got[1] != valid {
+		t.Fatalf("got %v %v", got, err)
 	}
 }
 

@@ -45,6 +45,7 @@ The following environment variables can be used to override configuration values
 | `TSA_NONCE` | Send and require an RFC 3161 nonce | `true` |
 | `TSA_TIMEOUT` | Timeout of TSA requests | `30s` |
 | `TSA_REVOCATION_CHECK` | `none` or `crl` | `none` |
+| `CERTSEC_ADMIN_CERT_SHA256` | SHA-256 fingerprints of the client certificates allowed to use the CertSec administration pages, comma separated | None: nobody |
 | `MANAGEMENT_URL` | Management Service URL | Profile dependent |
 | `CERTAUTH_LOGS_NOCOLOR` | Set to "true" to disable log coloring | `false` |
 
@@ -127,6 +128,26 @@ a certificate that passes the eIDAS validation (with its own `organizationIdenti
 authenticate through eIDAS, as any other qualified certificate; its revocation is then up to its
 issuer. Tokens already issued stay valid until they expire, and the registration of the organization
 is not removed.
+
+## CertSec administration
+
+The administration pages of CertSec (`/admin`) are only available to the client certificates whose
+SHA-256 fingerprint is listed in `CERTSEC_ADMIN_CERT_SHA256` (hex of the DER certificate, comma
+separated; uppercase and colons, as `openssl x509 -noout -fingerprint -sha256` prints them, are
+accepted). The attributes and the issuer of a certificate never grant administration, nor does an
+approval in `approved_certificates`. With the variable unset nobody can use them, and an invalid
+fingerprint stops the server at start-up.
+
+```bash
+openssl x509 -in admin.pem -outform DER | sha256sum
+```
+
+Every access, allowed or denied, is logged with the fingerprint of the certificate. To revoke an
+administrator, remove its fingerprint and restart the service.
+
+**Before deploying (mandatory).** Earlier versions granted administration from attributes of the
+certificate. Set `CERTSEC_ADMIN_CERT_SHA256` with the fingerprints of the administrators of each
+environment, or the administration pages will be unavailable.
 
 ## Observability
 
@@ -367,7 +388,7 @@ To run the application locally with Docker:
 ### Setup and Run
 
 ```bash
-# 1. Create test certificates
+# 1. Create test certificates in certs/ (ignored by Git, never commit them)
 chmod +x create-test-cert.sh && ./create-test-cert.sh
 
 # 2. (macOS) Install CA certificate to avoid browser warnings

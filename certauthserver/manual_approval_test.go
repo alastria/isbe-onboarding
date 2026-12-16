@@ -247,6 +247,20 @@ func TestCertificateValidationInEveryProfile(t *testing.T) {
 	}
 }
 
+// No organization identifier exempts a certificate from the eIDAS validation in production.
+func TestNoValidationExceptionInProduction(t *testing.T) {
+	for _, orgID := range []string{"VATES-B00000000", "VATES-12345678J"} {
+		t.Run(orgID, func(t *testing.T) {
+			dssURL, calls := fakeDSS(t, "FAILED")
+			e := newTestEnv(t, types.PROFILE_ISBE_PRO, dssURL)
+			p, _ := e.certificateBack(t, newCertData(t, orgID, false))
+			if accepted, _ := p.AcceptedCertificate(); accepted != nil || calls.Load() != 1 {
+				t.Fatalf("accepted=%v dss_calls=%d", accepted != nil, calls.Load())
+			}
+		})
+	}
+}
+
 func TestWithdrawnOrExpiredApprovalRejectedAfterCertSec(t *testing.T) {
 	e := newTestEnv(t, types.PROFILE_ISBE_PRO, "")
 

@@ -55,6 +55,10 @@ type Config struct {
 	TMFServerURL   string
 	CertAuthConfig *certauth.ConfigCertAuth
 	PredefinedRPs  []PredefinedRP
+
+	// The SHA-256 fingerprints of the client certificates allowed to use the CertSec
+	// administration pages, from CERTSEC_ADMIN_CERT_SHA256. Empty: nobody.
+	CertSecAdminCertSHA256 []string
 }
 
 type PredefinedRP struct {
@@ -377,6 +381,9 @@ func LoadConfig() (*Config, string, error) {
 	cfg.CertAuthConfig.CertSecURL = GetStringEnvOrDefault("CERTSEC_URL", cfg.CertAuthConfig.CertSecURL)
 	cfg.CertAuthConfig.CertSecPort = GetStringEnvOrDefault("CERTSEC_PORT", cfg.CertAuthConfig.CertSecPort)
 
+	// The administrators of CertSec, by the SHA-256 fingerprint of their client certificate
+	cfg.CertSecAdminCertSHA256 = certSecAdmins(os.Getenv)
+
 	// Check for override of the Onboard server URL and port
 	cfg.OnboardURL = GetStringEnvOrDefault("ONBOARD_URL", cfg.OnboardURL)
 	cfg.OnboardPort = GetStringEnvOrDefault("ONBOARD_PORT", cfg.OnboardPort)
@@ -452,6 +459,17 @@ func configureTSA(tsaCfg *tsaservice.TSAConfig, profile types.Profile, getenv fu
 		return errl.Errorf("TSA user and password required (TSA_USER/TSA_PASSWORD, TSA_USER_FILE/TSA_PASSWORD_FILE or secrets/config.yaml)")
 	}
 	return nil
+}
+
+// certSecAdmins returns the SHA-256 fingerprints of the CertSec administrator certificates from
+// CERTSEC_ADMIN_CERT_SHA256, comma separated. There is no default in any profile; CertSec
+// validates them at start-up.
+func certSecAdmins(getenv func(string) string) []string {
+	admins := strings.TrimSpace(getenv("CERTSEC_ADMIN_CERT_SHA256"))
+	if admins == "" {
+		return nil
+	}
+	return strings.Split(admins, ",")
 }
 
 // GetStringEnvOrDefault gets an environment variable or returns a default value
