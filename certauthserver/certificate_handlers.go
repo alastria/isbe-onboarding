@@ -212,9 +212,10 @@ func (s *CertAuthServer) pageRequestEmail(c *fiber.Ctx) error {
 	} else {
 		// Log the validation error with certificate details for debugging
 		slog.Warn("Certificate validation failed (proceeding in test/demo mode)", "serviceError", errService, "validationError", errValidation, "subject", certData.Subject)
-		// In ISBE_PRO we do not allow non-eIDAS certificates to proceed
+		// In ISBE_PRO we do not allow non-eIDAS certificates to proceed, for any organization.
+		// A test certificate must be approved in approved_certificates.
 		// The UI will show a warning that the certificate is not eIDAS compliant
-		if s.profile == types.PROFILE_ISBE_PRO && certData.OrganizationID != "VATES-12345678J" {
+		if s.profile == types.PROFILE_ISBE_PRO {
 			// Present the screen
 			templateName := "cert_received_error"
 			postAction := sendEmailVerificationEndpoint
@@ -248,7 +249,7 @@ func (s *CertAuthServer) pageRequestEmail(c *fiber.Ctx) error {
 		return errl.Errorf("error retrieving registration email: %w", err)
 	}
 
-	if email != "" && certData.OrganizationID != "VATES-12345678J" {
+	if email != "" {
 
 		// The organization is already registered, bypass email validation
 		//But first we have to retrieve the powers of the user

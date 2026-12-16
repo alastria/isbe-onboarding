@@ -76,20 +76,6 @@ func (d *Database) CreateRegistration(ctx context.Context, tsaService *tsaservic
 		) VALUES (?, ?, ?, ?, jsonb(?), ?, ?, ?, ?, ?)
 	`
 
-	if certificateData.OrganizationID == "VATES-12345678J" {
-		query += `
-			ON CONFLICT(organization_identifier) DO UPDATE SET
-				organization = excluded.organization,
-				email = excluded.email,
-				country = excluded.country,
-				contract_form = excluded.contract_form,
-				contract_document = excluded.contract_document,
-				eidas_cert = excluded.eidas_cert,
-				timestamp = excluded.timestamp,
-				updated_at = excluded.updated_at
-		`
-	}
-
 	// Create a new registration
 	_, err = d.db.Exec(query,
 		certificateData.OrganizationID,
