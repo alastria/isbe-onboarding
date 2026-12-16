@@ -7,6 +7,32 @@ y el proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+Corrección de seguridad (ISBECORE-664): autorización mediante certificados.
+
+### Cambios incompatibles
+
+- **Administradores de CertSec por huella (ISBECORE-664).** Las páginas de administración de
+  CertSec (`/admin`) solo admiten los certificados de cliente cuya huella SHA-256 figure en
+  `CERTSEC_ADMIN_CERT_SHA256` (separadas por comas). Los atributos del certificado y su emisor ya no
+  dan acceso, ni tampoco una aprobación en `approved_certificates`. Sin la variable nadie puede
+  administrar, y una huella mal escrita impide arrancar.
+
+### Seguridad
+
+- Los certificados y claves de prueba local que genera `create-test-cert.sh` dejan de versionarse:
+  `certs/` se ignora en Git. El script ya no sobrescribe claves existentes y las crea legibles solo
+  por el usuario.
+- Cada acceso a la administración de CertSec, permitido o denegado, queda registrado en el log con la
+  huella del certificado.
+
+### Requisitos de despliegue
+
+1. Antes de desplegar, definir en cada entorno `CERTSEC_ADMIN_CERT_SHA256` con las huellas de los
+   administradores (ver «CertSec administration» en el README). Para revocar a un administrador,
+   quitar su huella y reiniciar.
+2. Si el entorno viene de una versión anterior a la 1.1.0, aplicar también los requisitos de
+   despliegue de la 1.1.0.
+
 ## [1.1.0]
 
 Versión asociada a ISBEMAIN-32 («Onboarding de organizaciones v1.1.0»). Incluye las correcciones
