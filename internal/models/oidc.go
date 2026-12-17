@@ -68,6 +68,11 @@ type AuthProcess struct {
 	attempt             uint64
 	acceptedCertificate *CertificateData
 	completed           *CompletedAuthentication
+
+	// The contract reviewed in the current attempt and its PDF (see reviewed_contract.go).
+	// generating serializes the generation of the PDF, so that it is generated once.
+	reviewed   *ReviewedContract
+	generating sync.Mutex
 }
 
 // CompletedAuthentication is the authentication that completed for an AuthProcess: either a
@@ -89,6 +94,7 @@ func (a *AuthProcess) StartCertificateAttempt() uint64 {
 	a.CertificateData, a.ErrorInProcess, a.acceptedCertificate, a.completed = nil, nil, nil, nil
 	a.Email, a.EmailVerificationCode, a.EmailVerified = "", "", false
 	a.CredentialData, a.FinishedWalletAuth = nil, false
+	a.reviewed = nil
 	return a.attempt
 }
 
@@ -125,6 +131,7 @@ func (a *AuthProcess) SetEmailVerification(attempt uint64, email, code string) b
 		return false
 	}
 	a.Email, a.EmailVerificationCode, a.EmailVerified = email, code, false
+	a.reviewed = nil
 	return true
 }
 
@@ -210,6 +217,7 @@ func (a *AuthProcess) CompleteWalletAuthentication(cred map[string]any) {
 	a.attempt++
 	a.CertificateData, a.ErrorInProcess, a.acceptedCertificate = nil, nil, nil
 	a.CredentialData, a.FinishedWalletAuth = cred, true
+	a.reviewed = nil
 	a.completed = &CompletedAuthentication{Credential: cred}
 }
 

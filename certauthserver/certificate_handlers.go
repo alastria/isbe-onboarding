@@ -40,6 +40,7 @@ const (
 	verifyEmailCodeEndpoint              = "/verify-email-code"
 	presentContractForAcceptanceEndpoint = "/present-contract-for-acceptance"
 	contractAcceptedEndpoint             = "/contract-accepted"
+	contractPreviewEndpoint              = "/contract-preview"
 )
 
 func (s *CertAuthServer) registerCertificateHandlers() {
@@ -64,6 +65,10 @@ func (s *CertAuthServer) registerCertificateHandlers() {
 	s.httpServer.Post(verifyEmailCodeEndpoint+"/en", s.verifyEmailCodeAndPresentContractForm)
 	s.httpServer.Post(presentContractForAcceptanceEndpoint, s.pagePresentContractForAcceptance)
 	s.httpServer.Post(presentContractForAcceptanceEndpoint+"/en", s.pagePresentContractForAcceptance)
+
+	// Returns the PDF of the reviewed contract, the same one that is timestamped when it is accepted
+	s.httpServer.Post(contractPreviewEndpoint, s.handleContractPreview)
+	s.httpServer.Post(contractPreviewEndpoint+"/en", s.handleContractPreview)
 
 	// Handle consent received, generation of SSO cookie and redirection to Relying Party
 	s.httpServer.Post(contractAcceptedEndpoint, s.handleContractAccepted)
@@ -675,7 +680,7 @@ func (s *CertAuthServer) pagePresentContractForAcceptance(c *fiber.Ctx) error {
 	}
 
 	// Retrieve the Authentication Process object from the cache
-	authProcess, certData, _, err := s.getAcceptedCertificateProcess(authCode)
+	authProcess, certData, attempt, err := s.getAcceptedCertificateProcess(authCode)
 	if err != nil {
 		err := errl.Errorf("getAuthProcess: %w", err)
 		slog.Error(err.Error())
@@ -766,19 +771,34 @@ func (s *CertAuthServer) pagePresentContractForAcceptance(c *fiber.Ctx) error {
 	// The organization identifier always comes from the certificate, never from the form
 	formData.OrganizationNif = certData.OrganizationID
 
+	// The contract to sign is the one reviewed here: the server keeps its data, and the PDF of its
+	// preview and the one accepted are generated from them (ISBEMAIN-115). In the contract the
+	// organization identifier is normalised: values with an ETSI semantic prefix (VATES-, NTRNL-, ...)
+	// are kept as they come in the certificate, and bare national IDs get the prefix 'VATXX-'.
+	reviewedForm := formData.Detached()
+	reviewedForm.OrganizationNif = orgid.NormalizeOrganizationIdentifier(certData.OrganizationID, certData.Subject.Country)
+	if !authProcess.SetReviewedContract(attempt, reviewedForm, isEnglish) {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error": "the certificate changed during the authentication",
+		})
+	}
+
 	// Render the contract acceptance template
 	templateName := "contract_print"
 	postAction := contractAcceptedEndpoint
+	previewAction := contractPreviewEndpoint
 	if isEnglish {
 		templateName = "contract_print_en"
 		postAction += "/en"
+		previewAction += "/en"
 	}
 	return s.htmlRender.Render(c, templateName, fiber.Map{
-		"authCode":    authCode,
-		"authCodeObj": authProcess,
-		"formData":    formData,
-		"postAction":  postAction,
-		"countryName": s.countryName(formData.OrganizationCountry),
+		"authCode":      authCode,
+		"authCodeObj":   authProcess,
+		"formData":      formData,
+		"postAction":    postAction,
+		"previewAction": previewAction,
+		"countryName":   s.countryName(formData.OrganizationCountry),
 	})
 
 }
@@ -820,6 +840,77 @@ func (s *CertAuthServer) countryName(countryCode string) string {
 		return countryCode
 	}
 	return country
+}
+
+// handleContractPreview returns the PDF of the contract reviewed in the current attempt, so the
+// representative sees the document before accepting it (ISBEMAIN-115). It is the same file that is
+// timestamped and archived if the contract is accepted: it is generated once and kept, until the
+// contract is accepted, only in the authentication process, which expires with it.
+func (s *CertAuthServer) handleContractPreview(c *fiber.Ctx) error {
+	isEnglish := strings.HasSuffix(c.Path(), "/en")
+	renderError := func(status int, es, en string) error {
+		c.Status(status)
+		if isEnglish {
+			return s.htmlRender.Render(c, "error_en", fiber.Map{"message": en})
+		}
+		return s.htmlRender.Render(c, "error", fiber.Map{"message": es})
+	}
+
+	authCode := utils.CopyString(c.FormValue("auth_code"))
+	if authCode == "" {
+		return renderError(fiber.StatusBadRequest, "Falta el código de autorización", "Missing authorization code")
+	}
+
+	authProcess, _, attempt, err := s.getAcceptedCertificateProcess(authCode)
+	if err != nil {
+		slog.Error("contract preview", "error", err)
+		return renderError(fiber.StatusBadRequest,
+			"El proceso de alta no es válido o ha caducado. Vuelva a empezar.",
+			"The onboarding process is not valid or has expired. Please start again.")
+	}
+	if authProcess.UILocales == "en" {
+		isEnglish = true
+	}
+
+	// Only an email verified with its code in this attempt is accepted
+	if authProcess.VerifiedEmail() == "" {
+		return renderError(fiber.StatusBadRequest,
+			"El email no se ha verificado. Verifíquelo antes de revisar el contrato.",
+			"The email has not been verified. Please verify it before reviewing the contract.")
+	}
+
+	reviewed, err := authProcess.ReviewedContractPDF(attempt, s.generateReviewedContract)
+	if errors.Is(err, models.ErrNoReviewedContract) {
+		return renderError(fiber.StatusBadRequest,
+			"El contrato no se ha revisado o sus datos han cambiado. Vuelva al paso de revisión.",
+			"The contract has not been reviewed or its data changed. Please go back to the review step.")
+	}
+	if err != nil {
+		slog.Error("generating contract preview", "error", err, "auth_code", authCode)
+		return renderError(fiber.StatusServiceUnavailable,
+			"No se ha podido generar el contrato. Inténtelo de nuevo en unos minutos.",
+			"The contract could not be generated. Please try again in a few minutes.")
+	}
+
+	filename := "contrato-isbe.pdf"
+	if reviewed.IsEnglish {
+		filename = "isbe-contract.pdf"
+	}
+	c.Set(fiber.HeaderContentType, "application/pdf")
+	c.Set(fiber.HeaderContentDisposition, `inline; filename="`+filename+`"`)
+	c.Set(fiber.HeaderCacheControl, "no-store, max-age=0")
+	c.Set(fiber.HeaderPragma, "no-cache")
+	c.Set(fiber.HeaderXContentTypeOptions, "nosniff")
+	return c.Send(reviewed.PDF)
+}
+
+// generateReviewedContract generates the PDF of a reviewed contract.
+func (s *CertAuthServer) generateReviewedContract(form models.ContractForm, isEnglish bool) ([]byte, error) {
+	generate := s.generateContract
+	if generate == nil {
+		generate = contract.Generate
+	}
+	return generate(&form, s.profile, s.certAuthURL, isEnglish)
 }
 
 func (s *CertAuthServer) getContract(authCode string, authProcess *models.AuthProcess, formData *models.ContractForm, isEnglish bool) ([]byte, error) {
@@ -934,15 +1025,44 @@ func (s *CertAuthServer) handleContractAccepted(c *fiber.Ctx) error {
 
 	slog.Debug("Stored email", "email", storedEmail)
 
-	// Generate the PDF contract in memory
-	contractDocument, err := contract.Generate(&formData, s.profile, s.certAuthURL, isEnglish)
+	// The contract accepted is the one reviewed in this attempt, and its PDF is the same file as
+	// the preview, if the representative opened it (ISBEMAIN-115). If the data sent are not the
+	// reviewed ones (for example, the contract was reviewed again with other data in another tab),
+	// the acceptance is rejected and the reviewed contract is shown again.
+	reviewed, err := authProcess.ReviewedContractPDF(attempt, s.generateReviewedContract)
+	if errors.Is(err, models.ErrNoReviewedContract) {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"error": "the contract has not been reviewed",
+		})
+	}
 	if err != nil {
 		err = errl.Errorf("generating contract: %w", err)
 		slog.Error(err.Error(), "auth_code", authCode)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": err.Error(),
+			"error": "the contract could not be generated, please try again later",
 		})
 	}
+	if reviewed.Form != formData || reviewed.IsEnglish != isEnglish {
+		slog.Warn("the accepted contract is not the reviewed one", "auth_code", authCode)
+		templateName := "contract_print"
+		postAction := contractAcceptedEndpoint
+		previewAction := contractPreviewEndpoint
+		if reviewed.IsEnglish {
+			templateName = "contract_print_en"
+			postAction += "/en"
+			previewAction += "/en"
+		}
+		c.Status(fiber.StatusConflict)
+		return s.htmlRender.Render(c, templateName, fiber.Map{
+			"authCode":      authCode,
+			"authCodeObj":   authProcess,
+			"formData":      reviewed.Form,
+			"postAction":    postAction,
+			"previewAction": previewAction,
+			"countryName":   s.countryName(reviewed.Form.OrganizationCountry),
+		})
+	}
+	contractDocument := reviewed.PDF
 
 	// Store the company data in the registrations table
 	// The contract is timestamped (and the token verified) before anything is stored.

@@ -2,6 +2,7 @@ package contract
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	_ "embed"
 	"html/template"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/alastria/isbe-onboarding/internal/errl"
 	"github.com/alastria/isbe-onboarding/internal/models"
@@ -21,6 +23,17 @@ import (
 var templates embed.FS
 
 var tmpl *template.Template
+
+// Limits of the generation of a PDF (ISBEMAIN-115): the contract can now be generated for its
+// preview, before it is accepted, so the number of WeasyPrint processes running at once and the
+// time each one can take are limited.
+const (
+	maxConcurrentGenerations = 4
+	generationTimeout        = 30 * time.Second
+)
+
+// generations holds a slot for each generation running.
+var generations = make(chan struct{}, maxConcurrentGenerations)
 
 func init() {
 	var err error
@@ -54,10 +67,20 @@ func Generate(contractForm *models.ContractForm, profile types.Profile, certUrl 
 	}
 	htmlStr := renderedHTML.String()
 
+	// Wait for a free slot, and generate the PDF, within the time limit
+	ctx, cancel := context.WithTimeout(context.Background(), generationTimeout)
+	defer cancel()
+	select {
+	case generations <- struct{}{}:
+		defer func() { <-generations }()
+	case <-ctx.Done():
+		return nil, errl.Errorf("too many contracts being generated, try again later")
+	}
+
 	// Run WeasyPrint as external process to generate PDF, using stdin and stdout
-	cmd := exec.Command("weasyprint", "-", "-")
+	cmd := exec.CommandContext(ctx, "weasyprint", "-", "-")
 	if profile == types.PROFILE_LOCAL {
-		cmd = exec.Command("docker", "run", "--rm", "-i", "weasyprint", "-", "-")
+		cmd = exec.CommandContext(ctx, "docker", "run", "--rm", "-i", "weasyprint", "-", "-")
 		slog.Info("using the docker container to run WeasyPrint")
 	} else {
 		slog.Info("using the local WeasyPrint installation")
